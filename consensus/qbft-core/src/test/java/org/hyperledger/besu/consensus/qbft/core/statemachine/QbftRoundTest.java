@@ -90,6 +90,7 @@ public class QbftRoundTest {
   @Mock private QbftBlockHeader parentHeader;
   @Mock private QbftBlockInterface blockInterface;
   @Mock private QbftBlockCodec blockEncoder;
+  @Mock private OnlineValidatorTracker onlineValidatorTracker;
 
   @Captor private ArgumentCaptor<QbftBlock> blockCaptor;
 
@@ -124,7 +125,7 @@ public class QbftRoundTest {
 
   @Test
   public void onConstructionRoundTimerIsStarted() {
-    final RoundState roundState = new RoundState(roundIdentifier, 3, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 3, messageValidator, onlineValidatorTracker);
     new QbftRound(
         roundState,
         blockCreator,
@@ -142,7 +143,7 @@ public class QbftRoundTest {
 
   @Test
   public void onReceptionOfValidProposalSendsAPrepareToNetworkPeers() {
-    final RoundState roundState = new RoundState(roundIdentifier, 3, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 3, messageValidator, onlineValidatorTracker);
     final QbftRound round =
         new QbftRound(
             roundState,
@@ -174,7 +175,7 @@ public class QbftRoundTest {
     final QbftBlock commitBlock = new QbftBlockTestFixture().blockHeader(header).build();
     when(blockInterface.replaceRoundForCommitBlock(proposedBlock, 0)).thenReturn(commitBlock);
 
-    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
     final QbftRound round =
         new QbftRound(
             roundState,
@@ -210,7 +211,7 @@ public class QbftRoundTest {
     when(blockInterface.replaceRoundForCommitBlock(publishBlock, 0)).thenReturn(commitBlock);
 
     final ConsensusRoundIdentifier priorRoundChange = new ConsensusRoundIdentifier(1, 0);
-    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
     final QbftRound round =
         new QbftRound(
             roundState,
@@ -262,7 +263,7 @@ public class QbftRoundTest {
             .build();
     when(blockInterface.replaceRoundForCommitBlock(proposedBlock, 0)).thenReturn(commitBlock);
 
-    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
     final QbftRound round =
         new QbftRound(
             roundState,
@@ -305,7 +306,7 @@ public class QbftRoundTest {
   public void blockIsOnlyImportedOnceWhenCommitsAreReceivedBeforeProposal() {
     final ConsensusRoundIdentifier roundIdentifier = new ConsensusRoundIdentifier(1, 0);
     final int QUORUM_SIZE = 2;
-    final RoundState roundState = new RoundState(roundIdentifier, QUORUM_SIZE, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, QUORUM_SIZE, messageValidator, onlineValidatorTracker);
     final QbftRound round =
         new QbftRound(
             roundState,
@@ -340,7 +341,7 @@ public class QbftRoundTest {
   @Test
   public void blockIsImportedOnlyOnceIfQuorumCommitsAreReceivedPriorToProposal() {
     final int QUORUM_SIZE = 1;
-    final RoundState roundState = new RoundState(roundIdentifier, QUORUM_SIZE, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, QUORUM_SIZE, messageValidator, onlineValidatorTracker);
     final QbftRound round =
         new QbftRound(
             roundState,
@@ -372,7 +373,7 @@ public class QbftRoundTest {
   @Test
   public void exceptionDuringNodeKeySigningDoesNotEscape() {
     final int QUORUM_SIZE = 1;
-    final RoundState roundState = new RoundState(roundIdentifier, QUORUM_SIZE, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, QUORUM_SIZE, messageValidator, onlineValidatorTracker);
     final NodeKey throwingNodeKey = mock(NodeKey.class);
     final MessageFactory throwingMessageFactory = new MessageFactory(throwingNodeKey, blockEncoder);
     when(throwingNodeKey.sign(any())).thenThrow(new SecurityModuleException("Hsm is Offline"));

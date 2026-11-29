@@ -64,6 +64,7 @@ public class RoundStateTest {
   @Mock private MessageValidator messageValidator;
   @Mock private QbftBlock block;
   @Mock private QbftBlockCodec blockEncoder;
+  @Mock private OnlineValidatorTracker onlineValidatorTracker;
 
   @BeforeEach
   public void setup() {
@@ -75,7 +76,7 @@ public class RoundStateTest {
 
   @Test
   public void defaultRoundIsNotPreparedOrCommittedAndHasNoPreparedCertificate() {
-    final RoundState roundState = new RoundState(roundIdentifier, 1, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 1, messageValidator, onlineValidatorTracker);
 
     assertThat(roundState.isPrepared()).isFalse();
     assertThat(roundState.isCommitted()).isFalse();
@@ -85,7 +86,7 @@ public class RoundStateTest {
   @Test
   public void ifProposalMessageFailsValidationMethodReturnsFalse() {
     when(messageValidator.validateProposal(any())).thenReturn(false);
-    final RoundState roundState = new RoundState(roundIdentifier, 1, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 1, messageValidator, onlineValidatorTracker);
 
     final Proposal proposal =
         validatorMessageFactories
@@ -104,7 +105,7 @@ public class RoundStateTest {
     when(messageValidator.validateProposal(any())).thenReturn(true);
     when(messageValidator.validateCommit(any())).thenReturn(true);
 
-    final RoundState roundState = new RoundState(roundIdentifier, 1, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 1, messageValidator, onlineValidatorTracker);
 
     final Proposal proposal =
         validatorMessageFactories
@@ -135,7 +136,7 @@ public class RoundStateTest {
     when(messageValidator.validateProposal(any())).thenReturn(true);
     when(messageValidator.validatePrepare(any())).thenReturn(true);
 
-    final RoundState roundState = new RoundState(roundIdentifier, 3, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 3, messageValidator, onlineValidatorTracker);
 
     final Prepare firstPrepare =
         validatorMessageFactories.get(1).createPrepare(roundIdentifier, blockHash);
@@ -181,7 +182,7 @@ public class RoundStateTest {
     final Prepare validPrepare2 =
         validatorMessageFactories.get(0).createPrepare(roundIdentifier, blockHash);
 
-    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
 
     when(messageValidator.validateProposal(any())).thenReturn(true);
     when(messageValidator.validatePrepare(validPrepare)).thenReturn(true);
@@ -237,7 +238,7 @@ public class RoundStateTest {
 
     // RoundState has a quorum size of 3, meaning 1 proposal and 2 commits are required to be
     // 'committed'.
-    final RoundState roundState = new RoundState(roundIdentifier, 3, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 3, messageValidator, onlineValidatorTracker);
 
     when(messageValidator.validateProposal(any())).thenReturn(true);
     when(messageValidator.validateCommit(validCommit)).thenReturn(true);
@@ -261,7 +262,7 @@ public class RoundStateTest {
 
   @Test
   public void prepareMessageIsValidatedAgainstExistingProposal() {
-    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
 
     final Prepare firstPrepare =
         validatorMessageFactories.get(1).createPrepare(roundIdentifier, blockHash);
@@ -301,7 +302,7 @@ public class RoundStateTest {
     when(messageValidator.validateProposal(any())).thenReturn(true);
     when(messageValidator.validateCommit(any())).thenReturn(true);
 
-    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
 
     final Commit firstCommit =
         validatorMessageFactories
@@ -337,7 +338,7 @@ public class RoundStateTest {
 
   @Test
   public void duplicatePreparesAreNotIncludedInRoundChangeMessage() {
-    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator);
+    final RoundState roundState = new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
 
     final Prepare firstPrepare =
         validatorMessageFactories.get(1).createPrepare(roundIdentifier, blockHash);
