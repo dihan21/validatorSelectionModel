@@ -28,6 +28,7 @@ import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Prepare;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Proposal;
 import org.hyperledger.besu.consensus.qbft.core.payload.MessageFactory;
 import org.hyperledger.besu.consensus.qbft.core.payload.PreparePayload;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.PrepareEquivocationDetector.PrepareConflict;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlock;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCodec;
 import org.hyperledger.besu.consensus.qbft.core.validation.MessageValidator;
@@ -377,5 +378,93 @@ public class RoundStateTest {
             .map(BftMessage::getSignedPayload)
             .collect(Collectors.toList());
     assertThat(preparedCertificate.get().getPrepares()).isEqualTo(expectedPrepares);
+  }
+
+  @Test
+  public void conflictingPreparesWhenProposalPresentAreCapturedWithoutPollingCertificate() {
+    final RoundState roundState =
+        new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
+    final Hash conflictingHash = Hash.fromHexStringLenient("2");
+
+    final Proposal proposal =
+        validatorMessageFactories
+            .get(0)
+            .createProposal(
+                roundIdentifier, block, Collections.emptyList(), Collections.emptyList());
+    final Prepare validPrepare =
+        validatorMessageFactories.get(1).createPrepare(roundIdentifier, blockHash);
+    final Prepare conflictingPrepare =
+        validatorMessageFactories.get(1).createPrepare(roundIdentifier, conflictingHash);
+
+    when(messageValidator.validateProposal(any())).thenReturn(true);
+    when(messageValidator.validatePrepare(validPrepare)).thenReturn(true);
+    when(messageValidator.validatePrepare(conflictingPrepare)).thenReturn(false);
+
+    roundState.setProposedBlock(proposal);
+    roundState.addPrepareMessage(validPrepare);
+    roundState.addPrepareMessage(conflictingPrepare);
+
+    assertThat(roundState.isPrepared()).isFalse();
+    assertThat(roundState.getPrepareConflicts()).hasSize(1);
+    final PrepareConflict conflict = roundState.getPrepareConflicts().getFirst();
+    assertThat(conflict.author()).isEqualTo(validPrepare.getAuthor());
+    assertThat(conflict.roundIdentifier()).isEqualTo(roundIdentifier);
+    assertThat(conflict.firstPrepare()).isSameAs(validPrepare);
+    assertThat(conflict.conflictingPrepare()).isSameAs(conflictingPrepare);
+  }
+
+  @Test
+  public void conflictingPreparesWhenProposalAbsentAreCapturedBeforePutIfAbsentDiscards() {
+    final RoundState roundState =
+        new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
+    final Hash conflictingHash = Hash.fromHexStringLenient("2");
+
+    final Prepare firstPrepare =
+        validatorMessageFactories.get(1).createPrepare(roundIdentifier, blockHash);
+    final Prepare conflictingPrepare =
+        validatorMessageFactories.get(1).createPrepare(roundIdentifier, conflictingHash);
+    final Prepare secondValidatorPrepare =
+        validatorMessageFactories.get(2).createPrepare(roundIdentifier, blockHash);
+    final Proposal proposal =
+        validatorMessageFactories
+            .get(0)
+            .createProposal(
+                roundIdentifier, block, Collections.emptyList(), Collections.emptyList());
+
+    when(messageValidator.validateProposal(any())).thenReturn(true);
+    when(messageValidator.validatePrepare(any())).thenReturn(true);
+
+    roundState.addPrepareMessage(firstPrepare);
+    roundState.addPrepareMessage(conflictingPrepare);
+
+    assertThat(roundState.getPrepareConflicts()).hasSize(1);
+    final PrepareConflict conflict = roundState.getPrepareConflicts().getFirst();
+    assertThat(conflict.firstPrepare()).isSameAs(firstPrepare);
+    assertThat(conflict.conflictingPrepare()).isSameAs(conflictingPrepare);
+
+    // Existing voting and certificate construction remain unaffected.
+    roundState.addPrepareMessage(secondValidatorPrepare);
+    assertThat(roundState.setProposedBlock(proposal)).isTrue();
+    assertThat(roundState.isPrepared()).isTrue();
+    assertThat(roundState.constructPreparedCertificate().get().getPrepares())
+        .containsExactly(
+            firstPrepare.getSignedPayload(), secondValidatorPrepare.getSignedPayload());
+  }
+
+  @Test
+  public void identicalDuplicatePreparesDoNotRecordConflict() {
+    final RoundState roundState =
+        new RoundState(roundIdentifier, 2, messageValidator, onlineValidatorTracker);
+
+    final Prepare firstPrepare =
+        validatorMessageFactories.get(1).createPrepare(roundIdentifier, blockHash);
+    final Prepare duplicatePrepare =
+        validatorMessageFactories.get(1).createPrepare(roundIdentifier, blockHash);
+
+    roundState.addPrepareMessage(firstPrepare);
+    roundState.addPrepareMessage(firstPrepare);
+    roundState.addPrepareMessage(duplicatePrepare);
+
+    assertThat(roundState.getPrepareConflicts()).isEmpty();
   }
 }
