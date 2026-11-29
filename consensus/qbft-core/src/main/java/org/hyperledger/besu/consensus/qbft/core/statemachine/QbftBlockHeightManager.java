@@ -95,7 +95,8 @@ public class QbftBlockHeightManager implements BaseQbftBlockHeightManager {
       final Clock clock,
       final MessageValidatorFactory messageValidatorFactory,
       final MessageFactory messageFactory,
-      final QbftValidatorProvider validatorProvider) {
+      final QbftValidatorProvider validatorProvider,
+      final OnlineValidatorTracker onlineValidatorTracker) {
     this.parentHeader = parentHeader;
     this.roundFactory = qbftRoundFactory;
     this.validatorProvider = validatorProvider;
@@ -115,7 +116,8 @@ public class QbftBlockHeightManager implements BaseQbftBlockHeightManager {
             new RoundState(
                 roundIdentifier,
                 finalState.getQuorum(),
-                messageValidatorFactory.createMessageValidator(roundIdentifier, parentHeader));
+                messageValidatorFactory.createMessageValidator(roundIdentifier, parentHeader),
+                onlineValidatorTracker);
 
     final long nextBlockHeight = parentHeader.getNumber() + 1;
     final ConsensusRoundIdentifier roundIdentifier =
@@ -156,7 +158,8 @@ public class QbftBlockHeightManager implements BaseQbftBlockHeightManager {
         clock,
         messageValidatorFactory,
         messageFactory,
-        validatorProvider);
+        validatorProvider,
+        new OnlineValidatorTracker());
     this.isEarlyRoundChangeEnabled = isEarlyRoundChangeEnabled;
   }
 

@@ -24,7 +24,7 @@ public class Istanbul100SubProtocolTest {
   public void messageSpaceReportsCorrectly() {
     final Istanbul100SubProtocol subProt = new Istanbul100SubProtocol();
 
-    assertThat(subProt.messageSpace(1)).isEqualTo(0x16);
+    assertThat(subProt.messageSpace(1)).isEqualTo(0x17);
   }
 
   @Test

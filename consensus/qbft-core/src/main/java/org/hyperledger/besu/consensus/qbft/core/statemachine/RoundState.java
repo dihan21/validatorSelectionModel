@@ -26,8 +26,11 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -50,6 +53,8 @@ public class RoundState {
   // to send out in a PrepareCertificate.
   private final Map<Address, Prepare> prepareMessages = new LinkedHashMap<>();
   private final Map<Address, Commit> commitMessages = new LinkedHashMap<>();
+  private final Set<Address> onlineValidators = new LinkedHashSet<>();
+  private final OnlineValidatorTracker onlineValidatorTracker;
 
   private boolean prepared = false;
   private boolean committed = false;
@@ -64,10 +69,12 @@ public class RoundState {
   public RoundState(
       final ConsensusRoundIdentifier roundIdentifier,
       final int quorum,
-      final MessageValidator validator) {
+      final MessageValidator validator,
+      final OnlineValidatorTracker onlineValidatorTracker) {
     this.roundIdentifier = roundIdentifier;
     this.quorum = quorum;
     this.validator = validator;
+    this.onlineValidatorTracker = onlineValidatorTracker;
   }
 
   /**
@@ -117,6 +124,8 @@ public class RoundState {
   public void addPrepareMessage(final Prepare msg) {
     if (proposalMessage.isEmpty() || validator.validatePrepare(msg)) {
       prepareMessages.putIfAbsent(msg.getAuthor(), msg);
+      onlineValidatorTracker.recordOnline(
+          msg.getRoundIdentifier().getSequenceNumber(), msg.getAuthor());
       LOG.trace("Round state added prepare message prepare={}", msg);
     }
     updateState();
@@ -130,6 +139,8 @@ public class RoundState {
   public void addCommitMessage(final Commit msg) {
     if (proposalMessage.isEmpty() || validator.validateCommit(msg)) {
       commitMessages.putIfAbsent(msg.getAuthor(), msg);
+      onlineValidatorTracker.recordOnline(
+          msg.getRoundIdentifier().getSequenceNumber(), msg.getAuthor());
       LOG.trace("Round state added commit message commit={}", msg);
     }
 
@@ -194,6 +205,10 @@ public class RoundState {
     return commitMessages.values().stream()
         .map(cp -> cp.getSignedPayload().getPayload().getCommitSeal())
         .collect(Collectors.toList());
+  }
+
+  public Collection<Address> getOnlineValidators() {
+    return List.copyOf(onlineValidators);
   }
 
   /**
