@@ -14,13 +14,8 @@
  */
 package org.hyperledger.besu.controller;
 
-import static com.google.common.base.Preconditions.checkNotNull;
-
 import org.hyperledger.besu.config.BftConfigOptions;
-import org.hyperledger.besu.config.BftFork;
 import org.hyperledger.besu.config.QbftConfigOptions;
-import org.hyperledger.besu.config.QbftFork;
-import org.hyperledger.besu.consensus.common.BftValidatorOverrides;
 import org.hyperledger.besu.consensus.common.EpochManager;
 import org.hyperledger.besu.consensus.common.ForksSchedule;
 import org.hyperledger.besu.consensus.common.bft.BftBlockInterface;
@@ -37,14 +32,13 @@ import org.hyperledger.besu.consensus.common.bft.MessageTracker;
 import org.hyperledger.besu.consensus.common.bft.RoundTimer;
 import org.hyperledger.besu.consensus.common.bft.UniqueMessageMulticaster;
 import org.hyperledger.besu.consensus.common.bft.blockcreation.BftMiningCoordinator;
-import org.hyperledger.besu.consensus.common.bft.blockcreation.BftProposerSelector;
 import org.hyperledger.besu.consensus.common.bft.blockcreation.ProposerSelector;
+import org.hyperledger.besu.consensus.common.bft.blockcreation.ReputationProposerSelector;
 import org.hyperledger.besu.consensus.common.bft.network.ValidatorPeers;
 import org.hyperledger.besu.consensus.common.bft.protocol.BftProtocolManager;
 import org.hyperledger.besu.consensus.common.bft.statemachine.BftEventHandler;
 import org.hyperledger.besu.consensus.common.bft.statemachine.FutureMessageBuffer;
 import org.hyperledger.besu.consensus.common.validator.ValidatorProvider;
-import org.hyperledger.besu.consensus.common.validator.blockbased.BlockValidatorProvider;
 import org.hyperledger.besu.consensus.qbft.FutureMessageSynchronizerHandler;
 import org.hyperledger.besu.consensus.qbft.QbftExtraDataCodec;
 import org.hyperledger.besu.consensus.qbft.QbftForksSchedulesFactory;
@@ -61,6 +55,7 @@ import org.hyperledger.besu.consensus.qbft.adaptor.QbftValidatorModeTransitionLo
 import org.hyperledger.besu.consensus.qbft.adaptor.QbftValidatorProviderAdaptor;
 import org.hyperledger.besu.consensus.qbft.blockcreation.QbftBlockCreatorFactory;
 import org.hyperledger.besu.consensus.qbft.core.payload.MessageFactory;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.OnlineValidatorTracker;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.QbftBlockHeightManagerFactory;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.QbftController;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.QbftRoundFactory;
@@ -72,17 +67,40 @@ import org.hyperledger.besu.consensus.qbft.core.types.QbftMessage;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftMinedBlockObserver;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftProtocolSchedule;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftValidatorProvider;
+import org.hyperledger.besu.consensus.qbft.core.types.VrfAnnouncementHandler;
 import org.hyperledger.besu.consensus.qbft.core.validation.MessageValidatorFactory;
 import org.hyperledger.besu.consensus.qbft.jsonrpc.QbftJsonRpcMethods;
 import org.hyperledger.besu.consensus.qbft.network.QbftGossiperImpl;
 import org.hyperledger.besu.consensus.qbft.protocol.Istanbul100SubProtocol;
-import org.hyperledger.besu.consensus.qbft.validator.ForkingValidatorProvider;
+import org.hyperledger.besu.consensus.qbft.validator.ContractReputationCandidateProvider;
+import org.hyperledger.besu.consensus.qbft.validator.ContractValidatorMetricsProvider;
+import org.hyperledger.besu.consensus.qbft.validator.KeyValueReputationScoreHistoryStore;
+import org.hyperledger.besu.consensus.qbft.validator.ParticipationBalanceTracker;
+import org.hyperledger.besu.consensus.qbft.validator.ReputationCandidateProvider;
+import org.hyperledger.besu.consensus.qbft.validator.ReputationContractTransactionSender;
+import org.hyperledger.besu.consensus.qbft.validator.ReputationContractUpdateService;
+import org.hyperledger.besu.consensus.qbft.validator.ReputationScoreCalculator;
+import org.hyperledger.besu.consensus.qbft.validator.ReputationScoreHistoryStore;
+import org.hyperledger.besu.consensus.qbft.validator.ReputationSelectionConfig;
+import org.hyperledger.besu.consensus.qbft.validator.ReputationValidatorProvider;
+import org.hyperledger.besu.consensus.qbft.validator.SelectedCommitteeStore;
+import org.hyperledger.besu.consensus.qbft.validator.StaticReputationCandidateProvider;
+import org.hyperledger.besu.consensus.qbft.validator.StaticValidatorMetricsProvider;
 import org.hyperledger.besu.consensus.qbft.validator.TransactionValidatorProvider;
 import org.hyperledger.besu.consensus.qbft.validator.ValidatorContractController;
+import org.hyperledger.besu.consensus.qbft.validator.ValidatorMetricsProvider;
 import org.hyperledger.besu.consensus.qbft.validator.ValidatorModeTransitionLogger;
+import org.hyperledger.besu.consensus.qbft.validator.WeightedValidatorSelector;
+import org.hyperledger.besu.consensus.qbft.validator.vrf.InMemoryVrfAnnouncementStore;
+import org.hyperledger.besu.consensus.qbft.validator.vrf.P256TaiVrfService;
+import org.hyperledger.besu.consensus.qbft.validator.vrf.VerifiedVrfAnnouncementHandler;
+import org.hyperledger.besu.consensus.qbft.validator.vrf.VrfAnnouncementStore;
+import org.hyperledger.besu.consensus.qbft.validator.vrf.VrfKeyManager;
+import org.hyperledger.besu.crypto.KeyPairUtil;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.ProtocolContext;
 import org.hyperledger.besu.ethereum.api.jsonrpc.methods.JsonRpcMethods;
+import org.hyperledger.besu.ethereum.api.query.BlockchainQueries;
 import org.hyperledger.besu.ethereum.blockcreation.MiningCoordinator;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.chain.MinedBlockObserver;
@@ -98,15 +116,14 @@ import org.hyperledger.besu.ethereum.eth.sync.state.SyncState;
 import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.p2p.config.SubProtocolConfiguration;
+import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.util.Subscribers;
 
+import java.security.KeyPair;
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -115,14 +132,19 @@ import org.slf4j.LoggerFactory;
 public class QbftBesuControllerBuilder extends BesuControllerBuilder {
 
   private static final Logger LOG = LoggerFactory.getLogger(QbftBesuControllerBuilder.class);
+  private static final Address REPUTATION_CONTRACT_ADDRESS =
+      Address.fromHexString("0xA7B7C52bd883D159d87078BD0562481747AbC638");
   private BftEventQueue bftEventQueue;
   private QbftConfigOptions qbftConfig;
   private ForksSchedule<QbftConfigOptions> qbftForksSchedule;
   private ValidatorPeers peers;
-  private TransactionValidatorProvider transactionValidatorProvider;
+  //   private TransactionValidatorProvider transactionValidatorProvider;
   private BftConfigOptions bftConfigOptions;
   private QbftExtraDataCodec qbftExtraDataCodec;
   private BftBlockInterface bftBlockInterface;
+  private final VrfAnnouncementStore vrfAnnouncementStore = new InMemoryVrfAnnouncementStore();
+
+  private final SelectedCommitteeStore selectedCommitteeStore = new SelectedCommitteeStore();
 
   /** Default Constructor. */
   public QbftBesuControllerBuilder() {}
@@ -152,20 +174,11 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
   }
 
   private ValidatorProvider createReadOnlyValidatorProvider(final Blockchain blockchain) {
-    checkNotNull(
-        transactionValidatorProvider, "transactionValidatorProvider should have been initialised");
-    final long startBlock =
-        qbftConfig.getStartBlock().isPresent() ? qbftConfig.getStartBlock().getAsLong() : 0;
-    final EpochManager epochManager = new EpochManager(qbftConfig.getEpochLength(), startBlock);
-    // Must create our own voteTallyCache as using this would pollute the main voteTallyCache
-    final BlockValidatorProvider readOnlyBlockValidatorProvider =
-        BlockValidatorProvider.nonForkingValidatorProvider(
-            blockchain, epochManager, bftBlockInterface);
-    return new ForkingValidatorProvider(
-        blockchain,
-        qbftForksSchedule,
-        readOnlyBlockValidatorProvider,
-        transactionValidatorProvider);
+    final TransactionValidatorProvider transactionValidatorProvider =
+        new TransactionValidatorProvider(
+            blockchain, new ValidatorContractController(transactionSimulator), qbftForksSchedule);
+
+    return createReputationValidatorProvider(blockchain, transactionValidatorProvider);
   }
 
   @Override
@@ -232,7 +245,9 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
     final QbftBlockInterface qbftBlockInterface = new QbftBlockInterfaceAdaptor(bftBlockInterface);
 
     final ProposerSelector proposerSelector =
-        new BftProposerSelector(blockchain, bftBlockInterface, true, validatorProvider);
+        new ReputationProposerSelector(blockchain, validatorProvider);
+
+    // replaced on 18/6/2026
 
     // NOTE: peers should not be used for accessing the network as it does not enforce the
     // "only send once" filter applied by the UniqueMessageMulticaster.
@@ -284,6 +299,8 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
 
     final MessageFactory messageFactory = new MessageFactory(nodeKey, blockEncoder);
 
+    final OnlineValidatorTracker onlineValidatorTracker = new OnlineValidatorTracker();
+
     QbftRoundFactory qbftRoundFactory =
         new QbftRoundFactory(
             finalState,
@@ -291,7 +308,8 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
             qbftProtocolSchedule,
             minedBlockObservers,
             messageValidatorFactory,
-            messageFactory);
+            messageFactory,
+            onlineValidatorTracker);
     QbftBlockHeightManagerFactory qbftBlockHeightManagerFactory =
         new QbftBlockHeightManagerFactory(
             finalState,
@@ -300,9 +318,18 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
             messageFactory,
             qbftValidatorProvider,
             new QbftValidatorModeTransitionLoggerAdaptor(
-                new ValidatorModeTransitionLogger(qbftForksSchedule)));
+                new ValidatorModeTransitionLogger(qbftForksSchedule)),
+            onlineValidatorTracker);
 
     qbftBlockHeightManagerFactory.isEarlyRoundChangeEnabled(isEarlyRoundChangeEnabled);
+
+    final KeyPair controllerVrfKeyPair = VrfKeyManager.loadOrCreate(dataDirectory);
+
+    final P256TaiVrfService controllerVrfService =
+        new P256TaiVrfService(localAddress, controllerVrfKeyPair);
+
+    final VrfAnnouncementHandler vrfAnnouncementHandler =
+        new VerifiedVrfAnnouncementHandler(blockchain, controllerVrfService, vrfAnnouncementStore);
 
     final QbftEventHandler qbftController =
         new QbftController(
@@ -312,7 +339,8 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
             gossiper,
             duplicateMessageTracker,
             futureMessageBuffer,
-            blockEncoder);
+            blockEncoder,
+            vrfAnnouncementHandler);
     final BftEventHandler bftEventHandler = new BftEventHandlerAdaptor(qbftController);
 
     final EventMultiplexer eventMultiplexer = new EventMultiplexer(bftEventHandler);
@@ -327,8 +355,26 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
             blockchain,
             bftEventQueue,
             syncState);
-
+    final ReputationContractUpdateService reputationContractUpdateService =
+        new ReputationContractUpdateService(
+            blockchain,
+            validatorProvider,
+            localAddress,
+            REPUTATION_CONTRACT_ADDRESS,
+            new ReputationContractTransactionSender(
+                transactionPool,
+                new BlockchainQueries(
+                    protocolSchedule,
+                    blockchain,
+                    protocolContext.getWorldStateArchive(),
+                    miningConfiguration),
+                KeyPairUtil.load(KeyPairUtil.getDefaultKeyFile(dataDirectory)),
+                localAddress),
+            bftBlockInterface,
+            onlineValidatorTracker,
+            selectedCommitteeStore);
     // Update the next block period in seconds according to the transition schedule
+
     protocolContext
         .getBlockchain()
         .observeBlockAdded(
@@ -344,6 +390,9 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
                       .getValue()
                       .getEmptyBlockPeriodSeconds());
             });
+    protocolContext
+        .getBlockchain()
+        .observeBlockAdded(o -> reputationContractUpdateService.onFinalizedBlock(o.getHeader()));
 
     return miningCoordinator;
   }
@@ -413,39 +462,46 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
         qbftConfig.getStartBlock().isPresent() ? qbftConfig.getStartBlock().getAsLong() : 0;
     final EpochManager epochManager = new EpochManager(qbftConfig.getEpochLength(), startBlock);
 
-    final BftValidatorOverrides validatorOverrides =
-        convertBftForks(genesisConfigOptions.getTransitions().getQbftForks());
-    final BlockValidatorProvider blockValidatorProvider =
-        BlockValidatorProvider.forkingValidatorProvider(
-            blockchain, epochManager, bftBlockInterface, validatorOverrides);
+    // final BftValidatorOverrides validatorOverrides =
+    //     convertBftForks(genesisConfigOptions.getTransitions().getQbftForks());
+    // final BlockValidatorProvider blockValidatorProvider =
+    //     BlockValidatorProvider.forkingValidatorProvider(
+    //         blockchain, epochManager, bftBlockInterface, validatorOverrides);
 
-    transactionValidatorProvider =
-        new TransactionValidatorProvider(
-            blockchain, new ValidatorContractController(transactionSimulator), qbftForksSchedule);
+    // transactionValidatorProvider =
+    //     new TransactionValidatorProvider(
+    //         blockchain, new ValidatorContractController(transactionSimulator),
+    // qbftForksSchedule);
+    // new TransactionValidatorProvider(
+    //     blockchain, new ValidatorContractController(transactionSimulator), qbftForksSchedule);
+    final ValidatorProvider blockValidatorProvider =
+        org.hyperledger.besu.consensus.common.validator.blockbased.BlockValidatorProvider
+            .nonForkingValidatorProvider(blockchain, epochManager, bftBlockInterface);
 
     final ValidatorProvider validatorProvider =
-        new ForkingValidatorProvider(
-            blockchain, qbftForksSchedule, blockValidatorProvider, transactionValidatorProvider);
+        createReputationValidatorProvider(blockchain, blockValidatorProvider);
+
+    // replaced twice - 18-6-2026
 
     return new BftContext(validatorProvider, epochManager, bftBlockInterface);
   }
 
-  private BftValidatorOverrides convertBftForks(final List<QbftFork> bftForks) {
-    final Map<Long, List<Address>> result = new HashMap<>();
+  //   private BftValidatorOverrides convertBftForks(final List<QbftFork> bftForks) {
+  //     final Map<Long, List<Address>> result = new HashMap<>();
 
-    for (final BftFork fork : bftForks) {
-      fork.getValidators()
-          .ifPresent(
-              validators ->
-                  result.put(
-                      fork.getForkBlock(),
-                      validators.stream()
-                          .map(Address::fromHexString)
-                          .collect(Collectors.toList())));
-    }
+  //     for (final BftFork fork : bftForks) {
+  //       fork.getValidators()
+  //           .ifPresent(
+  //               validators ->
+  //                   result.put(
+  //                       fork.getForkBlock(),
+  //                       validators.stream()
+  //                           .map(Address::fromHexString)
+  //                           .collect(Collectors.toList())));
+  //     }
 
-    return new BftValidatorOverrides(result);
-  }
+  //     return new BftValidatorOverrides(result);
+  //   }
 
   private static MinedBlockObserver blockLogger(
       final TransactionPool transactionPool, final Address localAddress) {
@@ -462,4 +518,66 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
                 (block.getHeader().getGasUsed() * 100.0) / block.getHeader().getGasLimit(),
                 block.getHash().getBytes().toHexString()));
   }
+
+  private ValidatorProvider createReputationValidatorProvider(
+      final Blockchain blockchain, final ValidatorProvider delegate) {
+    final Address localValidatorAddress = Util.publicKeyToAddress(nodeKey.getPublicKey());
+    final ReputationSelectionConfig reputationConfig = new ReputationSelectionConfig();
+
+    final List<Address> allCandidates =
+        bftBlockInterface.validatorsInBlock(blockchain.getGenesisBlock().getHeader()).stream()
+            .sorted()
+            .toList();
+
+    final ReputationCandidateProvider fallbackCandidateProvider =
+        new StaticReputationCandidateProvider(allCandidates);
+
+    final ValidatorContractController validatorContractController =
+        new ValidatorContractController(transactionSimulator);
+
+    final ReputationCandidateProvider candidateProvider =
+        new ContractReputationCandidateProvider(
+            validatorContractController, REPUTATION_CONTRACT_ADDRESS, fallbackCandidateProvider);
+
+    final ValidatorMetricsProvider metricsProvider =
+        new ContractValidatorMetricsProvider(
+            validatorContractController,
+            REPUTATION_CONTRACT_ADDRESS,
+            new StaticValidatorMetricsProvider());
+
+    final ParticipationBalanceTracker participationBalanceTracker =
+        new ParticipationBalanceTracker(
+            reputationConfig, validatorContractController, REPUTATION_CONTRACT_ADDRESS);
+
+    final ReputationScoreHistoryStore reputationScoreHistoryStore =
+        new KeyValueReputationScoreHistoryStore(
+            storageProvider.getStorageBySegmentIdentifier(
+                KeyValueSegmentIdentifier.REPUTATION_SCORE_HISTORY));
+
+    final ReputationScoreCalculator scoreCalculator =
+        new ReputationScoreCalculator(
+            reputationConfig,
+            metricsProvider,
+            participationBalanceTracker,
+            blockchain,
+            reputationScoreHistoryStore);
+
+    final KeyPair vrfKeyPair = VrfKeyManager.loadOrCreate(dataDirectory);
+
+    final P256TaiVrfService vrfService = new P256TaiVrfService(localValidatorAddress, vrfKeyPair);
+    LOG.info(
+        "Loaded validator VRF public key: validator={} publicKey={}",
+        localValidatorAddress,
+        vrfService.getCompressedPublicKey());
+
+    final WeightedValidatorSelector weightedValidatorSelector =
+        new WeightedValidatorSelector(
+            reputationConfig,
+            scoreCalculator,
+            vrfService,
+            vrfAnnouncementStore,
+            selectedCommitteeStore);
+    return new ReputationValidatorProvider(
+        blockchain, candidateProvider, weightedValidatorSelector, delegate);
+  } // on 18-6-2026
 }
