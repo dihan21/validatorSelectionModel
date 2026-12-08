@@ -28,6 +28,8 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 
+import java.util.Objects;
+
 import org.apache.tuweni.bytes.Bytes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +46,8 @@ public class WeightedValidatorSelector {
   private final VrfAnnouncementStore vrfAnnouncementStore;
   private final SelectedCommitteeStore selectedCommitteeStore;
   private final AdversarialConditionEvaluator adversarialConditionEvaluator;
+  private final ConsensusConfirmedEquivocationProvider confirmedEquivocationProvider;
+  private final TemporaryEquivocationExclusionPolicy exclusionPolicy;
   private static final int PROTOCOL_MINIMUM_COMMITTEE_SIZE = 3;
 
   public WeightedValidatorSelector(
@@ -52,6 +56,24 @@ public class WeightedValidatorSelector {
       final P256TaiVrfService vrfService,
       final VrfAnnouncementStore vrfAnnouncementStore,
       final SelectedCommitteeStore selectedCommitteeStore) {
+    this(
+        config,
+        scoreCalculator,
+        vrfService,
+        vrfAnnouncementStore,
+        selectedCommitteeStore,
+        ConsensusConfirmedEquivocationProvider.NONE,
+        new TemporaryEquivocationExclusionPolicy());
+  }
+
+  public WeightedValidatorSelector(
+      final ReputationSelectionConfig config,
+      final ReputationScoreCalculator scoreCalculator,
+      final P256TaiVrfService vrfService,
+      final VrfAnnouncementStore vrfAnnouncementStore,
+      final SelectedCommitteeStore selectedCommitteeStore,
+      final ConsensusConfirmedEquivocationProvider confirmedEquivocationProvider,
+      final TemporaryEquivocationExclusionPolicy exclusionPolicy) {
 
     this.config = config;
     this.scoreCalculator = scoreCalculator;
@@ -61,6 +83,11 @@ public class WeightedValidatorSelector {
     this.adaptiveThresholdCalculator = new AdaptiveThresholdCalculator(scoreCalculator);
     this.fuzzyWeightCalculator = new FuzzyWeightCalculator();
     this.adversarialConditionEvaluator = new AdversarialConditionEvaluator(config, scoreCalculator);
+    this.confirmedEquivocationProvider =
+        Objects.requireNonNull(
+            confirmedEquivocationProvider, "confirmedEquivocationProvider must not be null");
+    this.exclusionPolicy =
+        Objects.requireNonNull(exclusionPolicy, "exclusionPolicy must not be null");
   }
 
   public List<Address> selectValidators(
@@ -81,9 +108,16 @@ public class WeightedValidatorSelector {
     if (sortedCandidates.isEmpty()) {
       return sortedCandidates;
     }
+    final long selectionCycle = parentHeader.getNumber() + 1;
+    final List<Address> eligibleCandidates =
+        exclusionPolicy.filterEligibleCandidates(
+            sortedCandidates,
+            confirmedEquivocationProvider.getConfirmedEquivocations(selectionCycle),
+            selectionCycle);
+
     final NetworkRiskAssessment riskAssessment =
-        adversarialConditionEvaluator.evaluate(sortedCandidates, parentHeader);
-    generateLocalVrfAnnouncement(sortedCandidates, parentHeader);
+        adversarialConditionEvaluator.evaluate(eligibleCandidates, parentHeader);
+    generateLocalVrfAnnouncement(eligibleCandidates, parentHeader);
 
     // LOG.debug("VRF service loaded for validator {}", vrfService.getLocalValidator());
     // final int targetSize = Math.min(config.getTargetCommitteeSize(), sortedCandidates.size());
@@ -95,7 +129,7 @@ public class WeightedValidatorSelector {
     // }
 
     final NetworkMetricsSnapshot networkSnapshot =
-        adaptiveThresholdCalculator.snapshot(sortedCandidates, parentHeader);
+        adaptiveThresholdCalculator.snapshot(eligibleCandidates, parentHeader);
 
     final AdaptiveThresholds thresholds = adaptiveThresholdCalculator.calculate(networkSnapshot);
 
@@ -112,7 +146,7 @@ public class WeightedValidatorSelector {
         thresholds.successThreshold(),
         thresholds.failureThreshold());
 
-    scoreCalculator.storeCurrentBaseScores(sortedCandidates, parentHeader, fuzzyWeights);
+    scoreCalculator.storeCurrentBaseScores(eligibleCandidates, parentHeader, fuzzyWeights);
     LOG.info(
         "Adaptive thresholds at block {}: uptime25={} success25={} failure75={}",
         parentHeader.getNumber() + 1,
@@ -129,7 +163,7 @@ public class WeightedValidatorSelector {
         fuzzyWeights.alpha() + fuzzyWeights.beta() + fuzzyWeights.gamma());
 
     final List<TicketedValidator> ticketedValidators =
-        sortedCandidates.stream()
+        eligibleCandidates.stream()
             .map(address -> ticket(address, parentHeader, thresholds, riskAssessment.adversarial()))
             .filter(ticketedValidator -> ticketedValidator.tickets() > 0)
             .toList();
@@ -137,9 +171,9 @@ public class WeightedValidatorSelector {
     if (ticketedValidators.isEmpty()) {
       LOG.warn("No validators received tickets. Returning all candidates to preserve liveness.");
 
-      selectedCommitteeStore.put(parentHeader.getNumber() + 1, sortedCandidates);
+      selectedCommitteeStore.put(parentHeader.getNumber() + 1, eligibleCandidates);
 
-      return sortedCandidates;
+      return eligibleCandidates;
     }
 
     final int kStar = computeKStar(ticketedValidators, riskAssessment);
