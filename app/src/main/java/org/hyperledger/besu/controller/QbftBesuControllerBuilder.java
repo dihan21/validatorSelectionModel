@@ -124,6 +124,7 @@ import org.hyperledger.besu.ethereum.eth.transactions.TransactionPool;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.p2p.config.SubProtocolConfiguration;
 import org.hyperledger.besu.ethereum.storage.keyvalue.KeyValueSegmentIdentifier;
+import org.hyperledger.besu.ethereum.trie.pathbased.common.provider.WorldStateQueryParams;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
 import org.hyperledger.besu.util.Subscribers;
 
@@ -176,16 +177,19 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
         protocolContext,
         protocolSchedule,
         miningConfiguration,
-        createReadOnlyValidatorProvider(protocolContext.getBlockchain()),
+        createReadOnlyValidatorProvider(
+            protocolContext.getBlockchain(), protocolContext.getWorldStateArchive()),
         bftConfigOptions);
   }
 
-  private ValidatorProvider createReadOnlyValidatorProvider(final Blockchain blockchain) {
+  private ValidatorProvider createReadOnlyValidatorProvider(
+      final Blockchain blockchain, final WorldStateArchive worldStateArchive) {
     final TransactionValidatorProvider transactionValidatorProvider =
         new TransactionValidatorProvider(
             blockchain, new ValidatorContractController(transactionSimulator), qbftForksSchedule);
 
-    return createReputationValidatorProvider(blockchain, transactionValidatorProvider);
+    return createReputationValidatorProvider(
+        blockchain, worldStateArchive, transactionValidatorProvider);
   }
 
   @Override
@@ -501,7 +505,8 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
             .nonForkingValidatorProvider(blockchain, epochManager, bftBlockInterface);
 
     final ValidatorProvider validatorProvider =
-        createReputationValidatorProvider(blockchain, blockValidatorProvider);
+        createReputationValidatorProvider(
+            blockchain, worldStateArchive, blockValidatorProvider);
 
     // replaced twice - 18-6-2026
 
@@ -542,7 +547,9 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
   }
 
   private ValidatorProvider createReputationValidatorProvider(
-      final Blockchain blockchain, final ValidatorProvider delegate) {
+      final Blockchain blockchain,
+      final WorldStateArchive worldStateArchive,
+      final ValidatorProvider delegate) {
     final Address localValidatorAddress = Util.publicKeyToAddress(nodeKey.getPublicKey());
     final ReputationSelectionConfig reputationConfig = new ReputationSelectionConfig();
 
@@ -594,7 +601,9 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
 
     final ConsensusConfirmedEquivocationProvider confirmedEquivocationProvider =
         new ContractConfirmedEquivocationProvider(
-            validatorContractController, REPUTATION_CONTRACT_ADDRESS);
+            validatorContractController,
+            REPUTATION_CONTRACT_ADDRESS,
+            parentHeader -> isReputationContractDeployed(worldStateArchive, parentHeader));
 
     final WeightedValidatorSelector weightedValidatorSelector =
         new WeightedValidatorSelector(
@@ -608,4 +617,25 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
     return new ReputationValidatorProvider(
         blockchain, candidateProvider, weightedValidatorSelector, delegate);
   } // on 18-6-2026
+
+  private static boolean isReputationContractDeployed(
+      final WorldStateArchive worldStateArchive, final BlockHeader parentHeader) {
+    if (parentHeader == null || parentHeader.getNumber() == 0) {
+      return false;
+    }
+    final var worldState =
+        worldStateArchive
+            .getWorldState(
+                WorldStateQueryParams.withBlockHeaderAndNoUpdateNodeHead(parentHeader))
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "World state unavailable for parent block "
+                            + parentHeader.getNumber()
+                            + " ("
+                            + parentHeader.getHash()
+                            + ")"));
+    final var account = worldState.get(REPUTATION_CONTRACT_ADDRESS);
+    return account != null && account.hasCode();
+  }
 }

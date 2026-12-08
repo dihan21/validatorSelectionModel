@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import org.apache.tuweni.bytes.Bytes32;
 import org.slf4j.Logger;
@@ -52,40 +53,77 @@ public class ContractConfirmedEquivocationProvider
   private final ValidatorContractController contractController;
   private final Address contractAddress;
   private final EquivocationEvidenceVerifier verifier;
+  private final Predicate<BlockHeader> contractDeployedCheck;
 
   public ContractConfirmedEquivocationProvider(
       final ValidatorContractController contractController, final Address contractAddress) {
-    this(contractController, contractAddress, new EquivocationEvidenceVerifier());
+    this(
+        contractController,
+        contractAddress,
+        new EquivocationEvidenceVerifier(),
+        parentHeader -> parentHeader != null && parentHeader.getNumber() > 0);
+  }
+
+  public ContractConfirmedEquivocationProvider(
+      final ValidatorContractController contractController,
+      final Address contractAddress,
+      final Predicate<BlockHeader> contractDeployedCheck) {
+    this(
+        contractController,
+        contractAddress,
+        new EquivocationEvidenceVerifier(),
+        contractDeployedCheck);
   }
 
   public ContractConfirmedEquivocationProvider(
       final ValidatorContractController contractController,
       final Address contractAddress,
       final EquivocationEvidenceVerifier verifier) {
+    this(
+        contractController,
+        contractAddress,
+        verifier,
+        parentHeader -> parentHeader != null && parentHeader.getNumber() > 0);
+  }
+
+  public ContractConfirmedEquivocationProvider(
+      final ValidatorContractController contractController,
+      final Address contractAddress,
+      final EquivocationEvidenceVerifier verifier,
+      final Predicate<BlockHeader> contractDeployedCheck) {
     this.contractController =
         Objects.requireNonNull(contractController, "contractController must not be null");
     this.contractAddress =
         Objects.requireNonNull(contractAddress, "contractAddress must not be null");
     this.verifier = Objects.requireNonNull(verifier, "verifier must not be null");
+    this.contractDeployedCheck =
+        Objects.requireNonNull(contractDeployedCheck, "contractDeployedCheck must not be null");
   }
 
   @Override
   public Collection<ConfirmedEquivocation> getConfirmedEquivocations(final long selectionCycle) {
     // Never query arbitrary latest state without an explicit parent block header.
-    return List.of();
+    throw new IllegalStateException(
+        "Consensus-confirmed equivocation query requires an explicit parent BlockHeader for cycle "
+            + selectionCycle);
   }
 
   @Override
   public Collection<ConfirmedEquivocation> getConfirmedEquivocations(
       final BlockHeader parentHeader, final long selectionCycle) {
-    if (parentHeader == null) {
+    if (parentHeader == null || !contractDeployedCheck.test(parentHeader)) {
       return List.of();
     }
 
     try {
       final BigInteger count =
           contractController.getEquivocationCount(parentHeader, contractAddress);
-      if (count == null || count.signum() <= 0) {
+      if (count == null) {
+        throw new IllegalStateException(
+            "Null equivocation count returned by contract at parentBlock="
+                + parentHeader.getNumber());
+      }
+      if (count.signum() <= 0) {
         return List.of();
       }
 
@@ -122,7 +160,14 @@ public class ContractConfirmedEquivocationProvider
         final OnChainExclusionWindow window =
             contractController.getExclusionWindow(
                 parentHeader, contractAddress, evidence.author(), selectionCycle);
-        if (window == null || !window.excluded()) {
+        if (window == null) {
+          throw new IllegalStateException(
+              "Null exclusion window returned by contract for validator="
+                  + evidence.author()
+                  + " at parentBlock="
+                  + parentHeader.getNumber());
+        }
+        if (!window.excluded()) {
           continue;
         }
 
@@ -138,11 +183,13 @@ public class ContractConfirmedEquivocationProvider
 
       return List.copyOf(confirmed);
     } catch (final RuntimeException e) {
-      LOG.warn(
-          "Failed to query consensus-confirmed equivocation evidence at parentBlock={}: {}",
-          parentHeader.getNumber(),
-          e.getMessage());
-      return List.of();
+      throw new IllegalStateException(
+          "Failed to query consensus-confirmed equivocation evidence at parentBlock="
+              + parentHeader.getNumber()
+              + " ("
+              + parentHeader.getHash()
+              + ")",
+          e);
     }
   }
 

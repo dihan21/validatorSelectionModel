@@ -15,6 +15,7 @@
 package org.hyperledger.besu.consensus.qbft.validator;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -321,7 +322,7 @@ public class ContractConfirmedEquivocationProviderTest {
     assertThat(selector.selectValidators(threeValidators, parentHeader))
         .containsExactlyInAnyOrderElementsOf(threeValidators);
 
-    // Empty evidence -> no exclusion
+    // Empty evidence -> no exclusion (contract deployed, zero records)
     when(controller.getEquivocationCount(parentHeader, CONTRACT_ADDRESS))
         .thenReturn(BigInteger.ZERO);
     assertThat(provider.getConfirmedEquivocations(parentHeader, 11L)).isEmpty();
@@ -329,12 +330,80 @@ public class ContractConfirmedEquivocationProviderTest {
     assertThat(selector.selectValidators(fourValidators, parentHeader))
         .containsExactlyInAnyOrderElementsOf(fourValidators);
 
-    // Contract read failure -> returns empty safely without throwing or falling back to gossip
+    // Contract read failure -> throws IllegalStateException (never fails open with empty list)
     when(controller.getEquivocationCount(parentHeader, CONTRACT_ADDRESS))
         .thenThrow(new IllegalStateException("Contract simulation failed"));
-    assertThat(provider.getConfirmedEquivocations(parentHeader, 11L)).isEmpty();
-    assertThat(selector.selectValidators(fourValidators, parentHeader))
-        .containsExactlyInAnyOrderElementsOf(fourValidators);
+    assertThatThrownBy(() -> provider.getConfirmedEquivocations(parentHeader, 11L))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Failed to query consensus-confirmed equivocation evidence");
+    assertThatThrownBy(() -> selector.selectValidators(fourValidators, parentHeader))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("Failed to query consensus-confirmed equivocation evidence");
+    assertThatThrownBy(() -> provider.getConfirmedEquivocations(11L))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  public void handlesPreDeploymentSafelyAndSkipsInvalidRecordWithoutInvalidatingValidOnes() {
+    final Prepare prepareA = factory1.createPrepare(roundId, digestA);
+    final Prepare prepareB = factory1.createPrepare(roundId, digestB);
+    final VerifiedPrepareEquivocation valid = verifier.verify(prepareA, prepareB).orElseThrow();
+    final Bytes32 validId = ReputationContractUpdateService.computeEvidenceId(valid);
+    final Bytes32 invalidId = Bytes32.leftPad(Bytes.of(77));
+
+    final ValidatorContractController controller = mock(ValidatorContractController.class);
+    final BlockHeader genesisHeader = mockParentHeader(0L);
+    final BlockHeader preDeployBlock1 = mockParentHeader(1L);
+    final BlockHeader postDeployBlock10 = mockParentHeader(10L);
+
+    final ContractConfirmedEquivocationProvider provider =
+        new ContractConfirmedEquivocationProvider(
+            controller, CONTRACT_ADDRESS, header -> header.getNumber() >= 2L);
+
+    // Pre-deployment / genesis returns empty without querying contract
+    assertThat(provider.getConfirmedEquivocations(genesisHeader, 1L)).isEmpty();
+    assertThat(provider.getConfirmedEquivocations(preDeployBlock1, 2L)).isEmpty();
+
+    // Post-deployment with 1 invalid record and 1 valid record -> skips invalid, keeps valid
+    when(controller.getEquivocationCount(postDeployBlock10, CONTRACT_ADDRESS))
+        .thenReturn(BigInteger.TWO);
+    when(controller.getEquivocationEvidenceIdAt(postDeployBlock10, CONTRACT_ADDRESS, BigInteger.ZERO))
+        .thenReturn(invalidId);
+    when(controller.getEquivocationEvidenceIdAt(postDeployBlock10, CONTRACT_ADDRESS, BigInteger.ONE))
+        .thenReturn(validId);
+
+    when(controller.getEquivocationEvidence(postDeployBlock10, CONTRACT_ADDRESS, invalidId))
+        .thenReturn(
+            new OnChainEquivocationEvidence(
+                validator2,
+                BigInteger.valueOf(9L),
+                BigInteger.ONE,
+                BigInteger.TEN,
+                BigInteger.valueOf(11L),
+                Bytes.fromHexString("0xdeadbeef"),
+                prepareB.encode(),
+                validator3,
+                true));
+    when(controller.getEquivocationEvidence(postDeployBlock10, CONTRACT_ADDRESS, validId))
+        .thenReturn(
+            new OnChainEquivocationEvidence(
+                validator1,
+                BigInteger.valueOf(9L),
+                BigInteger.ONE,
+                BigInteger.TEN,
+                BigInteger.valueOf(11L),
+                prepareA.encode(),
+                prepareB.encode(),
+                validator2,
+                true));
+    when(controller.getExclusionWindow(postDeployBlock10, CONTRACT_ADDRESS, validator1, 11L))
+        .thenReturn(
+            new OnChainExclusionWindow(true, BigInteger.valueOf(11L), BigInteger.valueOf(13L)));
+
+    final Collection<ConfirmedEquivocation> confirmed =
+        provider.getConfirmedEquivocations(postDeployBlock10, 11L);
+    assertThat(confirmed).hasSize(1);
+    assertThat(confirmed.iterator().next().evidence().author()).isEqualTo(validator1);
   }
 
   @Test
