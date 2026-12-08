@@ -112,7 +112,7 @@ public class WeightedValidatorSelector {
     final List<Address> eligibleCandidates =
         exclusionPolicy.filterEligibleCandidates(
             sortedCandidates,
-            confirmedEquivocationProvider.getConfirmedEquivocations(selectionCycle),
+            confirmedEquivocationProvider.getConfirmedEquivocations(parentHeader, selectionCycle),
             selectionCycle);
 
     final NetworkRiskAssessment riskAssessment =

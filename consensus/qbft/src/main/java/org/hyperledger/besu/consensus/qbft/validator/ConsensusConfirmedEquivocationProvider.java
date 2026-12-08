@@ -15,6 +15,7 @@
 package org.hyperledger.besu.consensus.qbft.validator;
 
 import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceVerifier.VerifiedPrepareEquivocation;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
 
 import java.util.Collection;
 import java.util.List;
@@ -39,6 +40,19 @@ public interface ConsensusConfirmedEquivocationProvider {
    * @return consensus-confirmed equivocation records
    */
   Collection<ConfirmedEquivocation> getConfirmedEquivocations(long selectionCycle);
+
+  /**
+   * Returns all consensus-confirmed equivocation records evaluated against the exact finalized
+   * parent block state for the given selection cycle.
+   *
+   * @param parentHeader finalized parent block header whose state root anchors the query
+   * @param selectionCycle the upcoming selection cycle (block height)
+   * @return consensus-confirmed equivocation records
+   */
+  default Collection<ConfirmedEquivocation> getConfirmedEquivocations(
+      final BlockHeader parentHeader, final long selectionCycle) {
+    return getConfirmedEquivocations(selectionCycle);
+  }
 
   /**
    * A consensus-confirmed equivocation evidence record and the selection cycle at which its

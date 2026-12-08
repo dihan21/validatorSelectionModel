@@ -15,6 +15,7 @@
 package org.hyperledger.besu.consensus.qbft.validator;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.ethereum.core.BlockHeader;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
 import org.hyperledger.besu.ethereum.transaction.CallParameter;
 import org.hyperledger.besu.ethereum.transaction.ImmutableCallParameter;
@@ -29,11 +30,13 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.web3j.abi.FunctionEncoder;
 import org.web3j.abi.FunctionReturnDecoder;
 import org.web3j.abi.TypeReference;
 import org.web3j.abi.datatypes.Bool;
 import org.web3j.abi.datatypes.DynamicArray;
+import org.web3j.abi.datatypes.DynamicBytes;
 import org.web3j.abi.datatypes.Function;
 import org.web3j.abi.datatypes.Type;
 import org.web3j.abi.datatypes.generated.Uint256;
@@ -42,6 +45,10 @@ import org.web3j.abi.datatypes.generated.Uint256;
 public class ValidatorContractController {
   public static final String GET_VALIDATORS = "getActiveValidators";
   public static final String GET_VALIDATOR_STATS = "getValidatorStats";
+  public static final String GET_EQUIVOCATION_COUNT = "getEquivocationCount";
+  public static final String GET_EQUIVOCATION_EVIDENCE_ID_AT = "getEquivocationEvidenceIdAt";
+  public static final String GET_EQUIVOCATION_EVIDENCE = "getEquivocationEvidence";
+  public static final String GET_EXCLUSION_WINDOW = "getExclusionWindow";
   public static final String CONTRACT_ERROR_MSG = "Failed validator smart contract call";
 
   private final TransactionSimulator transactionSimulator;
@@ -89,6 +96,98 @@ public class ValidatorContractController {
         .orElseThrow(() -> new IllegalStateException(CONTRACT_ERROR_MSG));
   }
 
+  public BigInteger getEquivocationCount(
+      final BlockHeader blockHeader, final Address contractAddress) {
+    final Function function =
+        new Function(
+            GET_EQUIVOCATION_COUNT, List.of(), List.of(new TypeReference<Uint256>() {}));
+    return callFunction(blockHeader, function, contractAddress)
+        .map(result -> ((Uint256) decodeResult(result, function).get(0)).getValue())
+        .orElseThrow(() -> new IllegalStateException(CONTRACT_ERROR_MSG));
+  }
+
+  public Bytes32 getEquivocationEvidenceIdAt(
+      final BlockHeader blockHeader, final Address contractAddress, final BigInteger index) {
+    final Function function =
+        new Function(
+            GET_EQUIVOCATION_EVIDENCE_ID_AT,
+            List.of(new Uint256(index)),
+            List.of(new TypeReference<org.web3j.abi.datatypes.generated.Bytes32>() {}));
+    return callFunction(blockHeader, function, contractAddress)
+        .map(
+            result ->
+                Bytes32.wrap(
+                    ((org.web3j.abi.datatypes.generated.Bytes32)
+                            decodeResult(result, function).get(0))
+                        .getValue()))
+        .orElseThrow(() -> new IllegalStateException(CONTRACT_ERROR_MSG));
+  }
+
+  @SuppressWarnings("rawtypes")
+  public OnChainEquivocationEvidence getEquivocationEvidence(
+      final BlockHeader blockHeader, final Address contractAddress, final Bytes32 evidenceId) {
+    final Function function =
+        new Function(
+            GET_EQUIVOCATION_EVIDENCE,
+            List.of(new org.web3j.abi.datatypes.generated.Bytes32(evidenceId.toArrayUnsafe())),
+            List.of(
+                new TypeReference<org.web3j.abi.datatypes.Address>() {},
+                new TypeReference<Uint256>() {},
+                new TypeReference<Uint256>() {},
+                new TypeReference<Uint256>() {},
+                new TypeReference<Uint256>() {},
+                new TypeReference<DynamicBytes>() {},
+                new TypeReference<DynamicBytes>() {},
+                new TypeReference<org.web3j.abi.datatypes.Address>() {},
+                new TypeReference<Bool>() {}));
+    return callFunction(blockHeader, function, contractAddress)
+        .map(
+            result -> {
+              final List<Type> decoded = decodeResult(result, function);
+              return new OnChainEquivocationEvidence(
+                  Address.fromHexString(
+                      ((org.web3j.abi.datatypes.Address) decoded.get(0)).getValue()),
+                  ((Uint256) decoded.get(1)).getValue(),
+                  ((Uint256) decoded.get(2)).getValue(),
+                  ((Uint256) decoded.get(3)).getValue(),
+                  ((Uint256) decoded.get(4)).getValue(),
+                  Bytes.wrap(((DynamicBytes) decoded.get(5)).getValue()),
+                  Bytes.wrap(((DynamicBytes) decoded.get(6)).getValue()),
+                  Address.fromHexString(
+                      ((org.web3j.abi.datatypes.Address) decoded.get(7)).getValue()),
+                  ((Bool) decoded.get(8)).getValue());
+            })
+        .orElseThrow(() -> new IllegalStateException(CONTRACT_ERROR_MSG));
+  }
+
+  @SuppressWarnings("rawtypes")
+  public OnChainExclusionWindow getExclusionWindow(
+      final BlockHeader blockHeader,
+      final Address contractAddress,
+      final Address validator,
+      final long selectionCycle) {
+    final Function function =
+        new Function(
+            GET_EXCLUSION_WINDOW,
+            List.of(
+                new org.web3j.abi.datatypes.Address(validator.toHexString()),
+                new Uint256(BigInteger.valueOf(selectionCycle))),
+            List.of(
+                new TypeReference<Bool>() {},
+                new TypeReference<Uint256>() {},
+                new TypeReference<Uint256>() {}));
+    return callFunction(blockHeader, function, contractAddress)
+        .map(
+            result -> {
+              final List<Type> decoded = decodeResult(result, function);
+              return new OnChainExclusionWindow(
+                  ((Bool) decoded.get(0)).getValue(),
+                  ((Uint256) decoded.get(1)).getValue(),
+                  ((Uint256) decoded.get(2)).getValue());
+            })
+        .orElseThrow(() -> new IllegalStateException(CONTRACT_ERROR_MSG));
+  }
+
   @SuppressWarnings({"rawtypes", "unchecked"})
   private Collection<Address> parseGetValidatorsResult(final TransactionSimulatorResult result) {
     final List<Type> resultDecoding = decodeResult(result, getValidatorsFunction);
@@ -127,6 +226,21 @@ public class ValidatorContractController {
         callParams, transactionValidationParams, OperationTracer.NO_TRACING, blockNumber);
   }
 
+  private Optional<TransactionSimulatorResult> callFunction(
+      final BlockHeader blockHeader, final Function function, final Address contractAddress) {
+    final Bytes payload = Bytes.fromHexString(FunctionEncoder.encode(function));
+    final CallParameter callParams =
+        ImmutableCallParameter.builder().to(contractAddress).input(payload).build();
+    final TransactionValidationParams transactionValidationParams =
+        TransactionValidationParams.transactionSimulatorAllowExceedingBalance();
+    return transactionSimulator.process(
+        callParams,
+        Optional.empty(),
+        transactionValidationParams,
+        OperationTracer.NO_TRACING,
+        blockHeader);
+  }
+
   @SuppressWarnings("rawtypes")
   private List<Type> decodeResult(
       final TransactionSimulatorResult result, final Function function) {
@@ -157,4 +271,18 @@ public class ValidatorContractController {
       BigInteger consecutiveParticipation,
       BigInteger lastParticipatedBlock,
       boolean active) {}
+
+  public record OnChainEquivocationEvidence(
+      Address validator,
+      BigInteger blockHeight,
+      BigInteger roundNumber,
+      BigInteger inclusionBlock,
+      BigInteger activationCycle,
+      Bytes firstPrepare,
+      Bytes secondPrepare,
+      Address reporter,
+      boolean evidenceExists) {}
+
+  public record OnChainExclusionWindow(
+      boolean excluded, BigInteger activationCycle, BigInteger expiryCycle) {}
 }

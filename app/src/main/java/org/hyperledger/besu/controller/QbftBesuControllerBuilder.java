@@ -76,6 +76,8 @@ import org.hyperledger.besu.consensus.qbft.core.validation.MessageValidatorFacto
 import org.hyperledger.besu.consensus.qbft.jsonrpc.QbftJsonRpcMethods;
 import org.hyperledger.besu.consensus.qbft.network.QbftGossiperImpl;
 import org.hyperledger.besu.consensus.qbft.protocol.Istanbul100SubProtocol;
+import org.hyperledger.besu.consensus.qbft.validator.ConsensusConfirmedEquivocationProvider;
+import org.hyperledger.besu.consensus.qbft.validator.ContractConfirmedEquivocationProvider;
 import org.hyperledger.besu.consensus.qbft.validator.ContractReputationCandidateProvider;
 import org.hyperledger.besu.consensus.qbft.validator.ContractValidatorMetricsProvider;
 import org.hyperledger.besu.consensus.qbft.validator.KeyValueReputationScoreHistoryStore;
@@ -90,6 +92,7 @@ import org.hyperledger.besu.consensus.qbft.validator.ReputationValidatorProvider
 import org.hyperledger.besu.consensus.qbft.validator.SelectedCommitteeStore;
 import org.hyperledger.besu.consensus.qbft.validator.StaticReputationCandidateProvider;
 import org.hyperledger.besu.consensus.qbft.validator.StaticValidatorMetricsProvider;
+import org.hyperledger.besu.consensus.qbft.validator.TemporaryEquivocationExclusionPolicy;
 import org.hyperledger.besu.consensus.qbft.validator.TransactionValidatorProvider;
 import org.hyperledger.besu.consensus.qbft.validator.ValidatorContractController;
 import org.hyperledger.besu.consensus.qbft.validator.ValidatorMetricsProvider;
@@ -589,13 +592,19 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
         localValidatorAddress,
         vrfService.getCompressedPublicKey());
 
+    final ConsensusConfirmedEquivocationProvider confirmedEquivocationProvider =
+        new ContractConfirmedEquivocationProvider(
+            validatorContractController, REPUTATION_CONTRACT_ADDRESS);
+
     final WeightedValidatorSelector weightedValidatorSelector =
         new WeightedValidatorSelector(
             reputationConfig,
             scoreCalculator,
             vrfService,
             vrfAnnouncementStore,
-            selectedCommitteeStore);
+            selectedCommitteeStore,
+            confirmedEquivocationProvider,
+            new TemporaryEquivocationExclusionPolicy());
     return new ReputationValidatorProvider(
         blockchain, candidateProvider, weightedValidatorSelector, delegate);
   } // on 18-6-2026
