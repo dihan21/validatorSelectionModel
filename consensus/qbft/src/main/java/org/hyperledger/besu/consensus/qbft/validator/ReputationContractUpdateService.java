@@ -16,15 +16,25 @@ package org.hyperledger.besu.consensus.qbft.validator;
 
 import org.hyperledger.besu.consensus.common.bft.BftBlockInterface;
 import org.hyperledger.besu.consensus.common.validator.ValidatorProvider;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceStore;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceVerifier;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceVerifier.VerifiedPrepareEquivocation;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.OnlineValidatorTracker;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.ethereum.chain.Blockchain;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
+import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +50,9 @@ public class ReputationContractUpdateService {
   private final BftBlockInterface bftBlockInterface;
   private final OnlineValidatorTracker onlineValidatorTracker;
   private final SelectedCommitteeStore selectedCommitteeStore;
+  private final EquivocationEvidenceStore equivocationEvidenceStore;
+  private final EquivocationEvidenceVerifier equivocationEvidenceVerifier;
+  private final Set<Bytes32> submittedEvidenceIds = ConcurrentHashMap.newKeySet();
 
   public ReputationContractUpdateService(
       final Blockchain blockchain,
@@ -50,6 +63,53 @@ public class ReputationContractUpdateService {
       final BftBlockInterface bftBlockInterface,
       final OnlineValidatorTracker onlineValidatorTracker,
       final SelectedCommitteeStore selectedCommitteeStore) {
+    this(
+        blockchain,
+        validatorProvider,
+        localAddress,
+        contractAddress,
+        transactionSender,
+        bftBlockInterface,
+        onlineValidatorTracker,
+        selectedCommitteeStore,
+        new EquivocationEvidenceStore(),
+        new EquivocationEvidenceVerifier());
+  }
+
+  public ReputationContractUpdateService(
+      final Blockchain blockchain,
+      final ValidatorProvider validatorProvider,
+      final Address localAddress,
+      final Address contractAddress,
+      final ReputationContractTransactionSender transactionSender,
+      final BftBlockInterface bftBlockInterface,
+      final OnlineValidatorTracker onlineValidatorTracker,
+      final SelectedCommitteeStore selectedCommitteeStore,
+      final EquivocationEvidenceStore equivocationEvidenceStore) {
+    this(
+        blockchain,
+        validatorProvider,
+        localAddress,
+        contractAddress,
+        transactionSender,
+        bftBlockInterface,
+        onlineValidatorTracker,
+        selectedCommitteeStore,
+        equivocationEvidenceStore,
+        new EquivocationEvidenceVerifier());
+  }
+
+  public ReputationContractUpdateService(
+      final Blockchain blockchain,
+      final ValidatorProvider validatorProvider,
+      final Address localAddress,
+      final Address contractAddress,
+      final ReputationContractTransactionSender transactionSender,
+      final BftBlockInterface bftBlockInterface,
+      final OnlineValidatorTracker onlineValidatorTracker,
+      final SelectedCommitteeStore selectedCommitteeStore,
+      final EquivocationEvidenceStore equivocationEvidenceStore,
+      final EquivocationEvidenceVerifier equivocationEvidenceVerifier) {
     this.blockchain = blockchain;
     this.validatorProvider = validatorProvider;
     this.localAddress = localAddress;
@@ -58,6 +118,12 @@ public class ReputationContractUpdateService {
     this.bftBlockInterface = bftBlockInterface;
     this.onlineValidatorTracker = onlineValidatorTracker;
     this.selectedCommitteeStore = selectedCommitteeStore;
+    this.equivocationEvidenceStore =
+        Objects.requireNonNull(
+            equivocationEvidenceStore, "equivocationEvidenceStore must not be null");
+    this.equivocationEvidenceVerifier =
+        Objects.requireNonNull(
+            equivocationEvidenceVerifier, "equivocationEvidenceVerifier must not be null");
   }
 
   public void onFinalizedBlock(final BlockHeader blockHeader) {
@@ -114,7 +180,95 @@ public class ReputationContractUpdateService {
 
     selectedCommitteeStore.remove(blockHeader.getNumber());
     onlineValidatorTracker.clear(blockHeader.getNumber());
+
+    submitPendingEquivocationEvidence();
   }
+
+  /**
+   * Submits any unsubmitted, cryptographically verified PREPARE equivocation evidence from {@link
+   * EquivocationEvidenceStore} to the reputation contract. Successfully submitted evidence IDs are
+   * tracked to avoid duplicate submissions, while failed submissions remain retryable.
+   *
+   * @return number of evidence transactions accepted for submission in this pass
+   */
+  public int submitPendingEquivocationEvidence() {
+    int submittedCount = 0;
+    for (final VerifiedPrepareEquivocation candidate : equivocationEvidenceStore.getAll()) {
+      if (candidate == null) {
+        continue;
+      }
+      final Optional<VerifiedPrepareEquivocation> verified =
+          equivocationEvidenceVerifier.verify(
+              candidate.firstPrepare(), candidate.secondPrepare());
+      if (verified.isEmpty() || !verified.get().author().equals(candidate.author())) {
+        LOG.debug(
+            "Skipping unverified equivocation evidence for claimed author={}",
+            candidate.author());
+        continue;
+      }
+
+      final VerifiedPrepareEquivocation evidence = verified.get();
+      final CanonicalEvidence canonical = canonicalize(evidence);
+      if (submittedEvidenceIds.contains(canonical.evidenceId())) {
+        continue;
+      }
+
+      final long blockHeight = evidence.roundIdentifier().getSequenceNumber();
+      final int roundNumber = evidence.roundIdentifier().getRoundNumber();
+      final boolean submitted =
+          transactionSender.submitEquivocationEvidenceTransaction(
+              contractAddress,
+              evidence.author(),
+              canonical.evidenceId(),
+              blockHeight,
+              roundNumber,
+              canonical.firstPrepareRlp(),
+              canonical.secondPrepareRlp());
+
+      if (submitted) {
+        submittedEvidenceIds.add(canonical.evidenceId());
+        submittedCount++;
+      }
+    }
+    return submittedCount;
+  }
+
+  /**
+   * Computes a deterministic, order-independent {@code bytes32} identifier for verified PREPARE
+   * equivocation evidence by canonicalizing both original signed RLP-encoded PREPARE messages.
+   *
+   * @param evidence verified equivocation evidence
+   * @return deterministic evidence identifier
+   */
+  public static Bytes32 computeEvidenceId(final VerifiedPrepareEquivocation evidence) {
+    Objects.requireNonNull(evidence, "evidence must not be null");
+    return canonicalize(evidence).evidenceId();
+  }
+
+  private static CanonicalEvidence canonicalize(final VerifiedPrepareEquivocation evidence) {
+    final Bytes encodedFirst = evidence.firstPrepare().encode();
+    final Bytes encodedSecond = evidence.secondPrepare().encode();
+    final boolean firstOrdered = encodedFirst.compareTo(encodedSecond) <= 0;
+    final Bytes canonicalFirst = firstOrdered ? encodedFirst : encodedSecond;
+    final Bytes canonicalSecond = firstOrdered ? encodedSecond : encodedFirst;
+
+    final long blockHeight = evidence.roundIdentifier().getSequenceNumber();
+    final int roundNumber = evidence.roundIdentifier().getRoundNumber();
+    final Bytes32 evidenceId =
+        Bytes32.wrap(
+            Hash.hash(
+                    Bytes.concatenate(
+                        evidence.author().getBytes(),
+                        Bytes.ofUnsignedLong(blockHeight),
+                        Bytes.ofUnsignedLong(roundNumber),
+                        Hash.hash(canonicalFirst).getBytes(),
+                        Hash.hash(canonicalSecond).getBytes()))
+                .getBytes());
+    return new CanonicalEvidence(evidenceId, canonicalFirst, canonicalSecond);
+  }
+
+  private record CanonicalEvidence(
+      Bytes32 evidenceId, Bytes firstPrepareRlp, Bytes secondPrepareRlp) {}
 
   private Address proposerForBlock(final BlockHeader blockHeader) {
     final long sequenceNumber = blockHeader.getNumber();

@@ -30,10 +30,12 @@ import java.util.List;
 import java.util.OptionalLong;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.web3j.abi.FunctionEncoder;
 import org.web3j.abi.datatypes.DynamicArray;
+import org.web3j.abi.datatypes.DynamicBytes;
 import org.web3j.abi.datatypes.Function;
 import org.web3j.abi.datatypes.generated.Uint256;
 
@@ -43,6 +45,7 @@ public class ReputationContractTransactionSender {
       LoggerFactory.getLogger(ReputationContractTransactionSender.class);
 
   private static final String RECORD_FINALIZED_BLOCK = "recordFinalizedBlock";
+  private static final String RECORD_EQUIVOCATION_EVIDENCE = "recordEquivocationEvidence";
 
   private static final long GAS_LIMIT = 3_000_000L;
   private static final Wei GAS_PRICE = Wei.of(1_000_000_000L);
@@ -86,6 +89,46 @@ public class ReputationContractTransactionSender {
     return Bytes.fromHexString(FunctionEncoder.encode(function));
   }
 
+  public Bytes buildRecordEquivocationEvidencePayload(
+      final Address validator,
+      final Bytes32 evidenceId,
+      final long blockHeight,
+      final int roundNumber,
+      final Bytes firstPrepareRlp,
+      final Bytes secondPrepareRlp) {
+
+    final Function function =
+        new Function(
+            RECORD_EQUIVOCATION_EVIDENCE,
+            List.of(
+                new org.web3j.abi.datatypes.Address(validator.toHexString()),
+                new org.web3j.abi.datatypes.generated.Bytes32(evidenceId.toArrayUnsafe()),
+                new Uint256(BigInteger.valueOf(blockHeight)),
+                new Uint256(BigInteger.valueOf(roundNumber)),
+                new DynamicBytes(firstPrepareRlp.toArrayUnsafe()),
+                new DynamicBytes(secondPrepareRlp.toArrayUnsafe())),
+            List.of());
+
+    return Bytes.fromHexString(FunctionEncoder.encode(function));
+  }
+
+  public boolean submitEquivocationEvidenceTransaction(
+      final Address contractAddress,
+      final Address validator,
+      final Bytes32 evidenceId,
+      final long blockHeight,
+      final int roundNumber,
+      final Bytes firstPrepareRlp,
+      final Bytes secondPrepareRlp) {
+
+    final Bytes payload =
+        buildRecordEquivocationEvidencePayload(
+            validator, evidenceId, blockHeight, roundNumber, firstPrepareRlp, secondPrepareRlp);
+
+    return signAndSubmitTransaction(
+        contractAddress, payload, RECORD_EQUIVOCATION_EVIDENCE, blockHeight);
+  }
+
   public void prepareRecordFinalizedBlockTransaction(
       final Address contractAddress,
       final long blockNumber,
@@ -101,6 +144,15 @@ public class ReputationContractTransactionSender {
             selectedValidators,
             successfulVoters,
             unsuccessfulVoters);
+
+    signAndSubmitTransaction(contractAddress, payload, RECORD_FINALIZED_BLOCK, blockNumber);
+  }
+
+  private boolean signAndSubmitTransaction(
+      final Address contractAddress,
+      final Bytes payload,
+      final String methodName,
+      final long blockNumber) {
 
     final long nonce = getNextNonce();
 
@@ -120,17 +172,21 @@ public class ReputationContractTransactionSender {
 
     if (result.isValid()) {
       LOG.info(
-          "Submitted recordFinalizedBlock transaction {} for block {} from {} to contract {}",
+          "Submitted {} transaction {} for block {} from {} to contract {}",
+          methodName,
           transaction.getHash(),
           blockNumber,
           localAddress,
           contractAddress);
+      return true;
     } else {
       LOG.warn(
-          "Failed to submit recordFinalizedBlock transaction for block {} from {}: {}",
+          "Failed to submit {} transaction for block {} from {}: {}",
+          methodName,
           blockNumber,
           localAddress,
           result.getInvalidReason());
+      return false;
     }
   }
 

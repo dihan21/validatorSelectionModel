@@ -390,7 +390,8 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
                 localAddress),
             bftBlockInterface,
             onlineValidatorTracker,
-            selectedCommitteeStore);
+            selectedCommitteeStore,
+            equivocationEvidenceStore);
     // Update the next block period in seconds according to the transition schedule
 
     protocolContext
