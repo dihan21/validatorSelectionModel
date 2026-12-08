@@ -16,6 +16,7 @@ package org.hyperledger.besu.consensus.qbft.core.messagewrappers;
 
 import org.hyperledger.besu.consensus.common.bft.messagewrappers.BftMessage;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.CommitMessageData;
+import org.hyperledger.besu.consensus.qbft.core.messagedata.PrepareEquivocationEvidenceMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.PrepareMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.ProposalMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.QbftV1;
@@ -50,6 +51,8 @@ public class QbftMessageDecoder {
           RoundChangeMessageData.fromMessageData(messageData).decode(blockCodec);
       case QbftV1.VRF_ANNOUNCEMENT ->
           VrfAnnouncementMessageData.fromMessageData(messageData).decode();
+      case QbftV1.PREPARE_EQUIVOCATION_EVIDENCE ->
+          PrepareEquivocationEvidenceMessageData.fromMessageData(messageData).decode();
       default ->
           throw new IllegalArgumentException(
               String.format(

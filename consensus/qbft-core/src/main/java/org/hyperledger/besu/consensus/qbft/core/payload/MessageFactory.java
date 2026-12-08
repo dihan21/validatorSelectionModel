@@ -19,6 +19,7 @@ import org.hyperledger.besu.consensus.common.bft.payload.Payload;
 import org.hyperledger.besu.consensus.common.bft.payload.SignedData;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Commit;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Prepare;
+import org.hyperledger.besu.consensus.qbft.core.messagewrappers.PrepareEquivocationEvidenceMessage;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Proposal;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.RoundChange;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.VrfAnnouncementMessage;
@@ -181,6 +182,23 @@ public class MessageFactory {
         new VrfAnnouncementPayload(roundIdentifier, publicKey, output, proof);
 
     return new VrfAnnouncementMessage(createSignedMessage(payload));
+  }
+
+  /**
+   * Creates a signed PREPARE equivocation evidence message carrying both original signed Prepares.
+   *
+   * @param roundIdentifier target block height and round
+   * @param firstPrepare first original signed Prepare
+   * @param secondPrepare second conflicting signed Prepare
+   * @return signed equivocation evidence message
+   */
+  public PrepareEquivocationEvidenceMessage createPrepareEquivocationEvidence(
+      final ConsensusRoundIdentifier roundIdentifier,
+      final Prepare firstPrepare,
+      final Prepare secondPrepare) {
+    final PrepareEquivocationEvidencePayload payload =
+        new PrepareEquivocationEvidencePayload(roundIdentifier, firstPrepare, secondPrepare);
+    return new PrepareEquivocationEvidenceMessage(createSignedMessage(payload));
   }
 
   private <M extends Payload> SignedData<M> createSignedMessage(final M payload) {

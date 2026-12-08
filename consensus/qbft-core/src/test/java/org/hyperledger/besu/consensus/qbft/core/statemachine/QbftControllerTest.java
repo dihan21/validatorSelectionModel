@@ -14,6 +14,7 @@
  */
 package org.hyperledger.besu.consensus.qbft.core.statemachine;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.util.Lists.newArrayList;
@@ -34,14 +35,17 @@ import org.hyperledger.besu.consensus.common.bft.statemachine.FutureMessageBuffe
 import org.hyperledger.besu.consensus.qbft.core.QbftMessageFixture;
 import org.hyperledger.besu.consensus.qbft.core.QbftReceivedMessageEventFixture;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.CommitMessageData;
+import org.hyperledger.besu.consensus.qbft.core.messagedata.PrepareEquivocationEvidenceMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.PrepareMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.ProposalMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.QbftV1;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.RoundChangeMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Commit;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Prepare;
+import org.hyperledger.besu.consensus.qbft.core.messagewrappers.PrepareEquivocationEvidenceMessage;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Proposal;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.RoundChange;
+import org.hyperledger.besu.consensus.qbft.core.payload.MessageFactory;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCodec;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockHeader;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockchain;
@@ -50,6 +54,7 @@ import org.hyperledger.besu.consensus.qbft.core.types.QbftGossiper;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftMessage;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftNewChainHead;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftReceivedMessageEvent;
+import org.hyperledger.besu.cryptoservices.NodeKeyUtils;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 
@@ -522,5 +527,122 @@ public class QbftControllerTest {
     qbftController.start();
     qbftController.stop();
     assertThatNoException().isThrownBy(() -> qbftController.start());
+  }
+
+  @Test
+  public void validEquivocationEvidenceFromValidatorIsVerifiedStoredAndGossipedOnce() {
+    final MessageFactory relayerFactory = new MessageFactory(NodeKeyUtils.generate(), blockEncoder);
+    final MessageFactory offenderFactory = new MessageFactory(NodeKeyUtils.generate(), blockEncoder);
+    final Prepare first =
+        offenderFactory.createPrepare(roundIdentifier, Hash.fromHexStringLenient("0x01"));
+    final Prepare second =
+        offenderFactory.createPrepare(roundIdentifier, Hash.fromHexStringLenient("0x02"));
+    final PrepareEquivocationEvidenceMessage evidenceMsg1 =
+        relayerFactory.createPrepareEquivocationEvidence(roundIdentifier, first, second);
+    final PrepareEquivocationEvidenceMessage evidenceMsg2 =
+        relayerFactory.createPrepareEquivocationEvidence(roundIdentifier, first, second);
+
+    when(qbftFinalState.getValidators()).thenReturn(ImmutableList.of(evidenceMsg1.getAuthor()));
+
+    final EquivocationEvidenceStore evidenceStore = new EquivocationEvidenceStore();
+    final EquivocationEvidenceHandler evidenceHandler =
+        new EquivocationEvidenceHandler(new EquivocationEvidenceVerifier(), evidenceStore);
+    final QbftController controller =
+        new QbftController(
+            blockChain,
+            qbftFinalState,
+            blockHeightManagerFactory,
+            qbftGossiper,
+            messageTracker,
+            futureMessageBuffer,
+            blockEncoder,
+            announcement -> {},
+            evidenceHandler);
+    controller.start();
+
+    final QbftMessage wireMsg1 =
+        new QbftMessageFixture(PrepareEquivocationEvidenceMessageData.create(evidenceMsg1));
+    final QbftMessage wireMsg2 =
+        new QbftMessageFixture(PrepareEquivocationEvidenceMessageData.create(evidenceMsg2));
+
+    controller.handleMessageEvent(new QbftReceivedMessageEventFixture(wireMsg1));
+    controller.handleMessageEvent(new QbftReceivedMessageEventFixture(wireMsg2));
+
+    assertThat(evidenceStore.size()).isEqualTo(1);
+    assertThat(evidenceStore.get(roundIdentifier, first.getAuthor())).isPresent();
+    verify(qbftGossiper, org.mockito.Mockito.times(1)).send(wireMsg1, false);
+    verify(qbftGossiper, never()).send(wireMsg2, false);
+  }
+
+  @Test
+  public void invalidEquivocationEvidenceFromValidatorIsNotStoredOrGossiped() {
+    final MessageFactory relayerFactory = new MessageFactory(NodeKeyUtils.generate(), blockEncoder);
+    final MessageFactory offenderFactory = new MessageFactory(NodeKeyUtils.generate(), blockEncoder);
+    final Prepare first =
+        offenderFactory.createPrepare(roundIdentifier, Hash.fromHexStringLenient("0x01"));
+    final Prepare sameDigest =
+        offenderFactory.createPrepare(roundIdentifier, Hash.fromHexStringLenient("0x01"));
+    final PrepareEquivocationEvidenceMessage invalidEvidence =
+        relayerFactory.createPrepareEquivocationEvidence(roundIdentifier, first, sameDigest);
+
+    when(qbftFinalState.getValidators()).thenReturn(ImmutableList.of(invalidEvidence.getAuthor()));
+
+    final EquivocationEvidenceStore evidenceStore = new EquivocationEvidenceStore();
+    final EquivocationEvidenceHandler evidenceHandler =
+        new EquivocationEvidenceHandler(new EquivocationEvidenceVerifier(), evidenceStore);
+    final QbftController controller =
+        new QbftController(
+            blockChain,
+            qbftFinalState,
+            blockHeightManagerFactory,
+            qbftGossiper,
+            messageTracker,
+            futureMessageBuffer,
+            blockEncoder,
+            announcement -> {},
+            evidenceHandler);
+    controller.start();
+
+    final QbftMessage wireMsg =
+        new QbftMessageFixture(PrepareEquivocationEvidenceMessageData.create(invalidEvidence));
+    controller.handleMessageEvent(new QbftReceivedMessageEventFixture(wireMsg));
+
+    assertThat(evidenceStore.size()).isZero();
+    verify(qbftGossiper, never()).send(any(), org.mockito.ArgumentMatchers.anyBoolean());
+  }
+
+  @Test
+  public void equivocationEvidenceFromUnknownValidatorIsDiscarded() {
+    final MessageFactory unknownFactory = new MessageFactory(NodeKeyUtils.generate(), blockEncoder);
+    final MessageFactory offenderFactory = new MessageFactory(NodeKeyUtils.generate(), blockEncoder);
+    final Prepare first =
+        offenderFactory.createPrepare(roundIdentifier, Hash.fromHexStringLenient("0x01"));
+    final Prepare second =
+        offenderFactory.createPrepare(roundIdentifier, Hash.fromHexStringLenient("0x02"));
+    final PrepareEquivocationEvidenceMessage evidenceMsg =
+        unknownFactory.createPrepareEquivocationEvidence(roundIdentifier, first, second);
+
+    final EquivocationEvidenceStore evidenceStore = new EquivocationEvidenceStore();
+    final EquivocationEvidenceHandler evidenceHandler =
+        new EquivocationEvidenceHandler(new EquivocationEvidenceVerifier(), evidenceStore);
+    final QbftController controller =
+        new QbftController(
+            blockChain,
+            qbftFinalState,
+            blockHeightManagerFactory,
+            qbftGossiper,
+            messageTracker,
+            futureMessageBuffer,
+            blockEncoder,
+            announcement -> {},
+            evidenceHandler);
+    controller.start();
+
+    final QbftMessage wireMsg =
+        new QbftMessageFixture(PrepareEquivocationEvidenceMessageData.create(evidenceMsg));
+    controller.handleMessageEvent(new QbftReceivedMessageEventFixture(wireMsg));
+
+    assertThat(evidenceStore.size()).isZero();
+    verify(qbftGossiper, never()).send(any(), org.mockito.ArgumentMatchers.anyBoolean());
   }
 }

@@ -54,6 +54,7 @@ import org.hyperledger.besu.consensus.qbft.adaptor.QbftProtocolScheduleAdaptor;
 import org.hyperledger.besu.consensus.qbft.adaptor.QbftValidatorModeTransitionLoggerAdaptor;
 import org.hyperledger.besu.consensus.qbft.adaptor.QbftValidatorProviderAdaptor;
 import org.hyperledger.besu.consensus.qbft.blockcreation.QbftBlockCreatorFactory;
+import org.hyperledger.besu.consensus.qbft.core.network.QbftMessageTransmitter;
 import org.hyperledger.besu.consensus.qbft.core.payload.MessageFactory;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceHandler;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceStore;
@@ -303,10 +304,18 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
     final MessageFactory messageFactory = new MessageFactory(nodeKey, blockEncoder);
 
     final OnlineValidatorTracker onlineValidatorTracker = new OnlineValidatorTracker();
+    final QbftMessageTransmitter evidenceTransmitter =
+        new QbftMessageTransmitter(messageFactory, finalState.getValidatorMulticaster());
     final EquivocationEvidenceStore equivocationEvidenceStore = new EquivocationEvidenceStore();
     final EquivocationEvidenceHandler equivocationEvidenceHandler =
         new EquivocationEvidenceHandler(
-            new EquivocationEvidenceVerifier(), equivocationEvidenceStore);
+            new EquivocationEvidenceVerifier(),
+            equivocationEvidenceStore,
+            evidence ->
+                evidenceTransmitter.multicastPrepareEquivocationEvidence(
+                    evidence.roundIdentifier(),
+                    evidence.firstPrepare(),
+                    evidence.secondPrepare()));
 
     QbftRoundFactory qbftRoundFactory =
         new QbftRoundFactory(
@@ -348,7 +357,8 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
             duplicateMessageTracker,
             futureMessageBuffer,
             blockEncoder,
-            vrfAnnouncementHandler);
+            vrfAnnouncementHandler,
+            equivocationEvidenceHandler);
     final BftEventHandler bftEventHandler = new BftEventHandlerAdaptor(qbftController);
 
     final EventMultiplexer eventMultiplexer = new EventMultiplexer(bftEventHandler);

@@ -18,12 +18,14 @@ import org.hyperledger.besu.consensus.common.bft.ConsensusRoundIdentifier;
 import org.hyperledger.besu.consensus.common.bft.network.ValidatorMulticaster;
 import org.hyperledger.besu.consensus.common.bft.payload.SignedData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.CommitMessageData;
+import org.hyperledger.besu.consensus.qbft.core.messagedata.PrepareEquivocationEvidenceMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.PrepareMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.ProposalMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.RoundChangeMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagedata.VrfAnnouncementMessageData;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Commit;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Prepare;
+import org.hyperledger.besu.consensus.qbft.core.messagewrappers.PrepareEquivocationEvidenceMessage;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Proposal;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.RoundChange;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.VrfAnnouncementMessage;
@@ -178,6 +180,31 @@ public class QbftMessageTransmitter {
     } catch (final SecurityModuleException e) {
       LOG.warn(
           "Failed to generate signature for VRF announcement; message not sent: {}",
+          e.getMessage());
+    }
+  }
+
+  /**
+   * Multicasts signed PREPARE equivocation evidence containing both original signed Prepares.
+   *
+   * @param roundIdentifier target block height and round
+   * @param firstPrepare first original signed Prepare
+   * @param secondPrepare second conflicting signed Prepare
+   */
+  public void multicastPrepareEquivocationEvidence(
+      final ConsensusRoundIdentifier roundIdentifier,
+      final Prepare firstPrepare,
+      final Prepare secondPrepare) {
+    try {
+      final PrepareEquivocationEvidenceMessage evidenceMessage =
+          messageFactory.createPrepareEquivocationEvidence(
+              roundIdentifier, firstPrepare, secondPrepare);
+      final PrepareEquivocationEvidenceMessageData messageData =
+          PrepareEquivocationEvidenceMessageData.create(evidenceMessage);
+      multicaster.send(messageData);
+    } catch (final SecurityModuleException e) {
+      LOG.warn(
+          "Failed to generate signature for PREPARE equivocation evidence; message not sent: {}",
           e.getMessage());
     }
   }

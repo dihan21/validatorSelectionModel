@@ -26,10 +26,12 @@ import org.hyperledger.besu.consensus.common.bft.messagewrappers.BftMessage;
 import org.hyperledger.besu.consensus.common.bft.statemachine.FutureMessageBuffer;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Commit;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Prepare;
+import org.hyperledger.besu.consensus.qbft.core.messagewrappers.PrepareEquivocationEvidenceMessage;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Proposal;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.QbftMessageDecoder;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.RoundChange;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.VrfAnnouncementMessage;
+import org.hyperledger.besu.consensus.qbft.core.types.PrepareEquivocationEvidenceHandler;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCodec;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockHeader;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockchain;
@@ -66,6 +68,7 @@ public class QbftController implements QbftEventHandler {
   private BaseQbftBlockHeightManager currentHeightManager;
   private final QbftBlockHeightManagerFactory qbftBlockHeightManagerFactory;
   private final VrfAnnouncementHandler vrfAnnouncementHandler;
+  private final PrepareEquivocationEvidenceHandler prepareEquivocationEvidenceHandler;
 
   /**
    * Instantiates a new Qbft controller.
@@ -95,7 +98,8 @@ public class QbftController implements QbftEventHandler {
         duplicateMessageTracker,
         futureMessageBuffer,
         blockEncoder,
-        announcement -> {});
+        announcement -> {},
+        evidence -> false);
   }
 
   public QbftController(
@@ -107,6 +111,28 @@ public class QbftController implements QbftEventHandler {
       final FutureMessageBuffer<QbftMessage> futureMessageBuffer,
       final QbftBlockCodec blockEncoder,
       final VrfAnnouncementHandler vrfAnnouncementHandler) {
+    this(
+        blockchain,
+        finalState,
+        qbftBlockHeightManagerFactory,
+        gossiper,
+        duplicateMessageTracker,
+        futureMessageBuffer,
+        blockEncoder,
+        vrfAnnouncementHandler,
+        evidence -> false);
+  }
+
+  public QbftController(
+      final QbftBlockchain blockchain,
+      final QbftFinalState finalState,
+      final QbftBlockHeightManagerFactory qbftBlockHeightManagerFactory,
+      final QbftGossiper gossiper,
+      final MessageTracker duplicateMessageTracker,
+      final FutureMessageBuffer<QbftMessage> futureMessageBuffer,
+      final QbftBlockCodec blockEncoder,
+      final VrfAnnouncementHandler vrfAnnouncementHandler,
+      final PrepareEquivocationEvidenceHandler prepareEquivocationEvidenceHandler) {
 
     this.blockchain = blockchain;
     this.finalState = finalState;
@@ -116,6 +142,7 @@ public class QbftController implements QbftEventHandler {
     this.qbftBlockHeightManagerFactory = qbftBlockHeightManagerFactory;
     this.blockEncoder = blockEncoder;
     this.vrfAnnouncementHandler = vrfAnnouncementHandler;
+    this.prepareEquivocationEvidenceHandler = prepareEquivocationEvidenceHandler;
   }
 
   private void handleMessage(final QbftMessage message, final boolean isReplayed) {
@@ -133,6 +160,8 @@ public class QbftController implements QbftEventHandler {
               message, roundChange, currentHeightManager::handleRoundChangePayload, isReplayed);
       case VrfAnnouncementMessage announcement ->
           consumeMessage(message, announcement, vrfAnnouncementHandler::handle, isReplayed);
+      case PrepareEquivocationEvidenceMessage evidenceMessage ->
+          consumeEvidenceMessage(message, evidenceMessage, isReplayed);
       default ->
           throw new IllegalArgumentException(
               String.format(
@@ -248,6 +277,20 @@ public class QbftController implements QbftEventHandler {
     if (processMessage(bftMessage, message)) {
       gossiper.send(message, isReplayed);
       handleMessage.accept(bftMessage);
+    }
+  }
+
+  private void consumeEvidenceMessage(
+      final QbftMessage message,
+      final PrepareEquivocationEvidenceMessage evidenceMessage,
+      final boolean isReplayed) {
+    LOG.trace("Received BFT PrepareEquivocationEvidenceMessage");
+    if (!isMsgFromKnownValidator(evidenceMessage, finalState.getValidators())
+        || !finalState.isLocalNodeValidator()) {
+      return;
+    }
+    if (prepareEquivocationEvidenceHandler.handle(evidenceMessage)) {
+      gossiper.send(message, isReplayed);
     }
   }
 
