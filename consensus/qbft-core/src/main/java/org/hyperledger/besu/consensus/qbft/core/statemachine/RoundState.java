@@ -31,8 +31,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -58,6 +60,7 @@ public class RoundState {
   private final Set<Address> onlineValidators = new LinkedHashSet<>();
   private final OnlineValidatorTracker onlineValidatorTracker;
   private final PrepareEquivocationDetector prepareEquivocationDetector;
+  private final Consumer<PrepareConflict> prepareConflictHandler;
   private final List<PrepareConflict> prepareConflicts = new ArrayList<>();
 
   private boolean prepared = false;
@@ -69,17 +72,38 @@ public class RoundState {
    * @param roundIdentifier the round identifier
    * @param quorum the quorum
    * @param validator the validator
+   * @param onlineValidatorTracker the online validator tracker
    */
   public RoundState(
       final ConsensusRoundIdentifier roundIdentifier,
       final int quorum,
       final MessageValidator validator,
       final OnlineValidatorTracker onlineValidatorTracker) {
+    this(roundIdentifier, quorum, validator, onlineValidatorTracker, conflict -> {});
+  }
+
+  /**
+   * Instantiates a new Round state with an equivocation conflict handler.
+   *
+   * @param roundIdentifier the round identifier
+   * @param quorum the quorum
+   * @param validator the validator
+   * @param onlineValidatorTracker the online validator tracker
+   * @param prepareConflictHandler callback invoked when a conflicting Prepare is detected
+   */
+  public RoundState(
+      final ConsensusRoundIdentifier roundIdentifier,
+      final int quorum,
+      final MessageValidator validator,
+      final OnlineValidatorTracker onlineValidatorTracker,
+      final Consumer<PrepareConflict> prepareConflictHandler) {
     this.roundIdentifier = roundIdentifier;
     this.quorum = quorum;
     this.validator = validator;
     this.onlineValidatorTracker = onlineValidatorTracker;
     this.prepareEquivocationDetector = new PrepareEquivocationDetector(roundIdentifier);
+    this.prepareConflictHandler =
+        Objects.requireNonNull(prepareConflictHandler, "prepareConflictHandler must not be null");
   }
 
   /**
@@ -138,6 +162,7 @@ public class RoundState {
                   conflict.author(),
                   conflict.firstPrepare().getDigest(),
                   conflict.conflictingPrepare().getDigest());
+              prepareConflictHandler.accept(conflict);
             });
     if (proposalMessage.isEmpty() || validator.validatePrepare(msg)) {
       prepareMessages.putIfAbsent(msg.getAuthor(), msg);

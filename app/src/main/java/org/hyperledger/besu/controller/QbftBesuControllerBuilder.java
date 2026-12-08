@@ -55,6 +55,9 @@ import org.hyperledger.besu.consensus.qbft.adaptor.QbftValidatorModeTransitionLo
 import org.hyperledger.besu.consensus.qbft.adaptor.QbftValidatorProviderAdaptor;
 import org.hyperledger.besu.consensus.qbft.blockcreation.QbftBlockCreatorFactory;
 import org.hyperledger.besu.consensus.qbft.core.payload.MessageFactory;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceHandler;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceStore;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceVerifier;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.OnlineValidatorTracker;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.QbftBlockHeightManagerFactory;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.QbftController;
@@ -300,6 +303,10 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
     final MessageFactory messageFactory = new MessageFactory(nodeKey, blockEncoder);
 
     final OnlineValidatorTracker onlineValidatorTracker = new OnlineValidatorTracker();
+    final EquivocationEvidenceStore equivocationEvidenceStore = new EquivocationEvidenceStore();
+    final EquivocationEvidenceHandler equivocationEvidenceHandler =
+        new EquivocationEvidenceHandler(
+            new EquivocationEvidenceVerifier(), equivocationEvidenceStore);
 
     QbftRoundFactory qbftRoundFactory =
         new QbftRoundFactory(
@@ -309,7 +316,8 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
             minedBlockObservers,
             messageValidatorFactory,
             messageFactory,
-            onlineValidatorTracker);
+            onlineValidatorTracker,
+            equivocationEvidenceHandler);
     QbftBlockHeightManagerFactory qbftBlockHeightManagerFactory =
         new QbftBlockHeightManagerFactory(
             finalState,

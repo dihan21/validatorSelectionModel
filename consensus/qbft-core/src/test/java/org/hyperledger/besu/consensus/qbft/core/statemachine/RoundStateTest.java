@@ -467,4 +467,40 @@ public class RoundStateTest {
 
     assertThat(roundState.getPrepareConflicts()).isEmpty();
   }
+
+  @Test
+  public void conflictingPreparesAreVerifiedAndPreservedInNodeEvidenceStoreAcrossRounds() {
+    final EquivocationEvidenceStore evidenceStore = new EquivocationEvidenceStore();
+    final EquivocationEvidenceHandler evidenceHandler =
+        new EquivocationEvidenceHandler(new EquivocationEvidenceVerifier(), evidenceStore);
+    final ConsensusRoundIdentifier nextRoundId = new ConsensusRoundIdentifier(1, 1);
+
+    final RoundState roundState =
+        new RoundState(
+            roundIdentifier, 2, messageValidator, onlineValidatorTracker, evidenceHandler);
+    final Hash conflictingHash = Hash.fromHexStringLenient("2");
+
+    final Prepare firstPrepare =
+        validatorMessageFactories.get(1).createPrepare(roundIdentifier, blockHash);
+    final Prepare conflictingPrepare =
+        validatorMessageFactories.get(1).createPrepare(roundIdentifier, conflictingHash);
+
+    roundState.addPrepareMessage(firstPrepare);
+    roundState.addPrepareMessage(conflictingPrepare);
+
+    // Simulate moving to a new round/height with a fresh RoundState sharing the same store.
+    final RoundState nextRoundState =
+        new RoundState(nextRoundId, 2, messageValidator, onlineValidatorTracker, evidenceHandler);
+    assertThat(nextRoundState.getPrepareConflicts()).isEmpty();
+
+    assertThat(evidenceStore.size()).isEqualTo(1);
+    assertThat(evidenceStore.get(roundIdentifier, firstPrepare.getAuthor()))
+        .isPresent()
+        .get()
+        .satisfies(
+            verified -> {
+              assertThat(verified.firstPrepare()).isSameAs(firstPrepare);
+              assertThat(verified.secondPrepare()).isSameAs(conflictingPrepare);
+            });
+  }
 }

@@ -17,6 +17,7 @@ package org.hyperledger.besu.consensus.qbft.core.statemachine;
 import org.hyperledger.besu.consensus.common.bft.ConsensusRoundIdentifier;
 import org.hyperledger.besu.consensus.qbft.core.network.QbftMessageTransmitter;
 import org.hyperledger.besu.consensus.qbft.core.payload.MessageFactory;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.PrepareEquivocationDetector.PrepareConflict;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCreator;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCreatorFactory;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockHeader;
@@ -26,6 +27,9 @@ import org.hyperledger.besu.consensus.qbft.core.types.QbftMinedBlockObserver;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftProtocolSchedule;
 import org.hyperledger.besu.consensus.qbft.core.validation.MessageValidatorFactory;
 import org.hyperledger.besu.util.Subscribers;
+
+import java.util.Objects;
+import java.util.function.Consumer;
 
 /** The Qbft round factory. */
 public class QbftRoundFactory {
@@ -38,6 +42,7 @@ public class QbftRoundFactory {
   private final MessageValidatorFactory messageValidatorFactory;
   private final MessageFactory messageFactory;
   private final OnlineValidatorTracker onlineValidatorTracker;
+  private final Consumer<PrepareConflict> prepareConflictHandler;
 
   /**
    * Instantiates a new Qbft round factory.
@@ -48,6 +53,7 @@ public class QbftRoundFactory {
    * @param minedBlockObservers the mined block observers
    * @param messageValidatorFactory the message validator factory
    * @param messageFactory the message factory
+   * @param onlineValidatorTracker the online validator tracker
    */
   public QbftRoundFactory(
       final QbftFinalState finalState,
@@ -57,6 +63,38 @@ public class QbftRoundFactory {
       final MessageValidatorFactory messageValidatorFactory,
       final MessageFactory messageFactory,
       final OnlineValidatorTracker onlineValidatorTracker) {
+    this(
+        finalState,
+        blockInterface,
+        protocolSchedule,
+        minedBlockObservers,
+        messageValidatorFactory,
+        messageFactory,
+        onlineValidatorTracker,
+        conflict -> {});
+  }
+
+  /**
+   * Instantiates a new Qbft round factory with a PREPARE conflict handler.
+   *
+   * @param finalState the final state
+   * @param blockInterface the block interface
+   * @param protocolSchedule the protocol schedule
+   * @param minedBlockObservers the mined block observers
+   * @param messageValidatorFactory the message validator factory
+   * @param messageFactory the message factory
+   * @param onlineValidatorTracker the online validator tracker
+   * @param prepareConflictHandler callback invoked on PREPARE equivocation detection
+   */
+  public QbftRoundFactory(
+      final QbftFinalState finalState,
+      final QbftBlockInterface blockInterface,
+      final QbftProtocolSchedule protocolSchedule,
+      final Subscribers<QbftMinedBlockObserver> minedBlockObservers,
+      final MessageValidatorFactory messageValidatorFactory,
+      final MessageFactory messageFactory,
+      final OnlineValidatorTracker onlineValidatorTracker,
+      final Consumer<PrepareConflict> prepareConflictHandler) {
     this.finalState = finalState;
     this.blockCreatorFactory = finalState.getBlockCreatorFactory();
     this.blockInterface = blockInterface;
@@ -65,6 +103,17 @@ public class QbftRoundFactory {
     this.messageValidatorFactory = messageValidatorFactory;
     this.messageFactory = messageFactory;
     this.onlineValidatorTracker = onlineValidatorTracker;
+    this.prepareConflictHandler =
+        Objects.requireNonNull(prepareConflictHandler, "prepareConflictHandler must not be null");
+  }
+
+  /**
+   * Gets the PREPARE conflict handler shared across rounds.
+   *
+   * @return the PREPARE conflict handler
+   */
+  public Consumer<PrepareConflict> getPrepareConflictHandler() {
+    return prepareConflictHandler;
   }
 
   /**
@@ -84,7 +133,8 @@ public class QbftRoundFactory {
             roundIdentifier,
             finalState.getQuorum(),
             messageValidatorFactory.createMessageValidator(roundIdentifier, parentHeader),
-            onlineValidatorTracker);
+            onlineValidatorTracker,
+            prepareConflictHandler);
 
     return createNewRoundWithState(parentHeader, roundState);
   }
