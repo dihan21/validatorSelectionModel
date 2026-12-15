@@ -130,6 +130,7 @@ import org.hyperledger.besu.util.Subscribers;
 
 import java.security.KeyPair;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -141,7 +142,7 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
 
   private static final Logger LOG = LoggerFactory.getLogger(QbftBesuControllerBuilder.class);
   private static final Address REPUTATION_CONTRACT_ADDRESS =
-      Address.fromHexString("0xA7B7C52bd883D159d87078BD0562481747AbC638");
+      Address.fromHexString("0x44264bfA3Dcd7F139398087C4Cb0E2330EB381Ef");
   private BftEventQueue bftEventQueue;
   private QbftConfigOptions qbftConfig;
   private ForksSchedule<QbftConfigOptions> qbftForksSchedule;
@@ -603,7 +604,9 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
         new ContractConfirmedEquivocationProvider(
             validatorContractController,
             REPUTATION_CONTRACT_ADDRESS,
-            parentHeader -> isReputationContractDeployed(worldStateArchive, parentHeader));
+            parentHeader -> isReputationContractDeployed(worldStateArchive, parentHeader),
+            (parentHeader, offenceHeight) ->
+                resolveHistoricalCommittee(blockchain, bftBlockInterface, parentHeader, offenceHeight));
 
     final WeightedValidatorSelector weightedValidatorSelector =
         new WeightedValidatorSelector(
@@ -637,5 +640,54 @@ public class QbftBesuControllerBuilder extends BesuControllerBuilder {
                             + ")"));
     final var account = worldState.get(REPUTATION_CONTRACT_ADDRESS);
     return account != null && account.hasCode();
+  }
+
+  private static Optional<Collection<Address>> resolveHistoricalCommittee(
+      final Blockchain blockchain,
+      final BftBlockInterface bftBlockInterface,
+      final BlockHeader parentHeader,
+      final long offenceHeight) {
+    if (parentHeader == null || offenceHeight <= 0 || offenceHeight > parentHeader.getNumber()) {
+      return Optional.empty();
+    }
+    final Optional<BlockHeader> offenceHeader;
+    if (offenceHeight == parentHeader.getNumber()) {
+      offenceHeader = Optional.of(parentHeader);
+    } else {
+      final boolean parentOnCanonicalChain =
+          blockchain
+              .getBlockHeader(parentHeader.getNumber())
+              .map(canonicalParent -> canonicalParent.getHash().equals(parentHeader.getHash()))
+              .orElse(false);
+      if (parentOnCanonicalChain) {
+        offenceHeader = blockchain.getBlockHeader(offenceHeight);
+      } else {
+        BlockHeader cursor = parentHeader;
+        while (cursor != null && cursor.getNumber() > offenceHeight) {
+          cursor = blockchain.getBlockHeader(cursor.getParentHash()).orElse(null);
+        }
+        offenceHeader =
+            cursor != null && cursor.getNumber() == offenceHeight
+                ? Optional.of(cursor)
+                : Optional.empty();
+      }
+    }
+    if (offenceHeader.isEmpty()) {
+      return Optional.empty();
+    }
+    try {
+      final Collection<Address> validators =
+          bftBlockInterface.validatorsInBlock(offenceHeader.get());
+      if (validators == null || validators.isEmpty()) {
+        return Optional.empty();
+      }
+      return Optional.of(List.copyOf(validators));
+    } catch (final RuntimeException e) {
+      LOG.warn(
+          "Failed to decode historical QBFT committee from block header at height={}: {}",
+          offenceHeight,
+          e.getMessage());
+      return Optional.empty();
+    }
   }
 }

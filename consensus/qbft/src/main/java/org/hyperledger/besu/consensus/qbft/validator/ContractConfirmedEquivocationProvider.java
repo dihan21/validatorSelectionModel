@@ -18,7 +18,6 @@ import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Prepare;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceVerifier;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceVerifier.VerifiedPrepareEquivocation;
 import org.hyperledger.besu.consensus.qbft.validator.ValidatorContractController.OnChainEquivocationEvidence;
-import org.hyperledger.besu.consensus.qbft.validator.ValidatorContractController.OnChainExclusionWindow;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.core.BlockHeader;
 
@@ -40,9 +39,10 @@ import org.slf4j.LoggerFactory;
  * Consensus-confirmed {@link ConsensusConfirmedEquivocationProvider} backed by {@code
  * ReputationManager.sol} evaluated at the exact finalized parent block header state.
  *
- * <p>Every on-chain record is independently decoded and cryptographically verified via {@link
- * EquivocationEvidenceVerifier} before exclusion is permitted, and the contract's {@code
- * getExclusionWindow} provides the authoritative activation and expiry boundaries.
+ * <p>Every on-chain record is evaluated strictly against its own {@code inclusionBlock} and {@code
+ * activationCycle} window, independently decoded and cryptographically verified via {@link
+ * EquivocationEvidenceVerifier}, and checked against the deterministic historical QBFT committee at
+ * the offence height before exclusion is permitted.
  */
 public class ContractConfirmedEquivocationProvider
     implements ConsensusConfirmedEquivocationProvider {
@@ -50,10 +50,35 @@ public class ContractConfirmedEquivocationProvider
   private static final Logger LOG =
       LoggerFactory.getLogger(ContractConfirmedEquivocationProvider.class);
 
+  private static final long EXCLUSION_CYCLES =
+      TemporaryEquivocationExclusionPolicy.DEFAULT_EXCLUSION_CYCLES;
+
+  /**
+   * Resolves the deterministic, consensus-agreed QBFT validator committee authorized for a
+   * historical block height on {@code parentHeader}'s chain.
+   */
+  @FunctionalInterface
+  public interface HistoricalCommitteeProvider {
+    /**
+     * Returns the authorized QBFT committee for {@code offenceHeight}, or empty if historical
+     * committee information is unavailable.
+     *
+     * @param parentHeader the finalized parent block header being evaluated
+     * @param offenceHeight the historical block height at which the alleged equivocation occurred
+     * @return authorized committee addresses, or empty if unavailable
+     */
+    Optional<Collection<Address>> getHistoricalCommittee(
+        BlockHeader parentHeader, long offenceHeight);
+  }
+
+  private static final HistoricalCommitteeProvider UNAVAILABLE_COMMITTEE_PROVIDER =
+      (parentHeader, offenceHeight) -> Optional.empty();
+
   private final ValidatorContractController contractController;
   private final Address contractAddress;
   private final EquivocationEvidenceVerifier verifier;
   private final Predicate<BlockHeader> contractDeployedCheck;
+  private final HistoricalCommitteeProvider historicalCommitteeProvider;
 
   public ContractConfirmedEquivocationProvider(
       final ValidatorContractController contractController, final Address contractAddress) {
@@ -61,7 +86,8 @@ public class ContractConfirmedEquivocationProvider
         contractController,
         contractAddress,
         new EquivocationEvidenceVerifier(),
-        parentHeader -> parentHeader != null && parentHeader.getNumber() > 0);
+        parentHeader -> parentHeader != null && parentHeader.getNumber() > 0,
+        UNAVAILABLE_COMMITTEE_PROVIDER);
   }
 
   public ContractConfirmedEquivocationProvider(
@@ -72,7 +98,21 @@ public class ContractConfirmedEquivocationProvider
         contractController,
         contractAddress,
         new EquivocationEvidenceVerifier(),
-        contractDeployedCheck);
+        contractDeployedCheck,
+        UNAVAILABLE_COMMITTEE_PROVIDER);
+  }
+
+  public ContractConfirmedEquivocationProvider(
+      final ValidatorContractController contractController,
+      final Address contractAddress,
+      final Predicate<BlockHeader> contractDeployedCheck,
+      final HistoricalCommitteeProvider historicalCommitteeProvider) {
+    this(
+        contractController,
+        contractAddress,
+        new EquivocationEvidenceVerifier(),
+        contractDeployedCheck,
+        historicalCommitteeProvider);
   }
 
   public ContractConfirmedEquivocationProvider(
@@ -83,7 +123,8 @@ public class ContractConfirmedEquivocationProvider
         contractController,
         contractAddress,
         verifier,
-        parentHeader -> parentHeader != null && parentHeader.getNumber() > 0);
+        parentHeader -> parentHeader != null && parentHeader.getNumber() > 0,
+        UNAVAILABLE_COMMITTEE_PROVIDER);
   }
 
   public ContractConfirmedEquivocationProvider(
@@ -91,6 +132,20 @@ public class ContractConfirmedEquivocationProvider
       final Address contractAddress,
       final EquivocationEvidenceVerifier verifier,
       final Predicate<BlockHeader> contractDeployedCheck) {
+    this(
+        contractController,
+        contractAddress,
+        verifier,
+        contractDeployedCheck,
+        UNAVAILABLE_COMMITTEE_PROVIDER);
+  }
+
+  public ContractConfirmedEquivocationProvider(
+      final ValidatorContractController contractController,
+      final Address contractAddress,
+      final EquivocationEvidenceVerifier verifier,
+      final Predicate<BlockHeader> contractDeployedCheck,
+      final HistoricalCommitteeProvider historicalCommitteeProvider) {
     this.contractController =
         Objects.requireNonNull(contractController, "contractController must not be null");
     this.contractAddress =
@@ -98,6 +153,9 @@ public class ContractConfirmedEquivocationProvider
     this.verifier = Objects.requireNonNull(verifier, "verifier must not be null");
     this.contractDeployedCheck =
         Objects.requireNonNull(contractDeployedCheck, "contractDeployedCheck must not be null");
+    this.historicalCommitteeProvider =
+        Objects.requireNonNull(
+            historicalCommitteeProvider, "historicalCommitteeProvider must not be null");
   }
 
   @Override
@@ -130,7 +188,9 @@ public class ContractConfirmedEquivocationProvider
       final int totalRecords = count.intValueExact();
       final List<ConfirmedEquivocation> confirmed = new ArrayList<>();
       final Set<Bytes32> seenEvidenceIds = new HashSet<>();
+      final Set<OffenceKey> handledVerifiedOffences = new HashSet<>();
       final Set<Address> seenExcludedAuthors = new HashSet<>();
+      final long parentBlockNumber = parentHeader.getNumber();
 
       for (int i = 0; i < totalRecords; i++) {
         final Bytes32 evidenceId =
@@ -146,38 +206,69 @@ public class ContractConfirmedEquivocationProvider
           continue;
         }
 
+        // Fix 1: Validate this record's own inclusion block and exclusion window.
+        final long inclusionBlock;
+        final long activationCycle;
+        final long expiryCycle;
+        try {
+          if (onChain.inclusionBlock() == null || onChain.activationCycle() == null) {
+            LOG.debug(
+                "Ignoring on-chain equivocation id={} due to missing inclusion/activation metadata",
+                evidenceId);
+            continue;
+          }
+          inclusionBlock = onChain.inclusionBlock().longValueExact();
+          activationCycle = onChain.activationCycle().longValueExact();
+          if (inclusionBlock < 0
+              || inclusionBlock > parentBlockNumber
+              || activationCycle != Math.addExact(inclusionBlock, 1L)) {
+            LOG.debug(
+                "Ignoring on-chain equivocation id={} with inconsistent inclusionBlock={} activationCycle={} at parentBlock={}",
+                evidenceId,
+                inclusionBlock,
+                activationCycle,
+                parentBlockNumber);
+            continue;
+          }
+          expiryCycle = Math.addExact(activationCycle, EXCLUSION_CYCLES);
+        } catch (final ArithmeticException e) {
+          LOG.debug(
+              "Ignoring on-chain equivocation id={} with out-of-range inclusion/activation window",
+              evidenceId);
+          continue;
+        }
+
+        // Fix 2 & Fix 3: Independently verify offence height, signatures, and historical committee
+        // before applying deterministic offence-level deduplication. Only a verified record may
+        // claim an (author, height, round) offence slot; fabricated records never reserve it.
         final Optional<VerifiedPrepareEquivocation> verified =
-            decodeAndVerify(onChain, evidenceId);
+            decodeAndVerify(onChain, evidenceId, parentHeader, inclusionBlock);
         if (verified.isEmpty()) {
           continue;
         }
 
         final VerifiedPrepareEquivocation evidence = verified.get();
-        if (seenExcludedAuthors.contains(evidence.author())) {
+        final OffenceKey offenceKey =
+            new OffenceKey(
+                evidence.author(),
+                evidence.roundIdentifier().getSequenceNumber(),
+                evidence.roundIdentifier().getRoundNumber());
+        if (!handledVerifiedOffences.add(offenceKey)) {
+          LOG.debug(
+              "Ignoring duplicate verified evidence id={} for already-handled offence={}",
+              evidenceId,
+              offenceKey);
           continue;
         }
 
-        final OnChainExclusionWindow window =
-            contractController.getExclusionWindow(
-                parentHeader, contractAddress, evidence.author(), selectionCycle);
-        if (window == null) {
-          throw new IllegalStateException(
-              "Null exclusion window returned by contract for validator="
-                  + evidence.author()
-                  + " at parentBlock="
-                  + parentHeader.getNumber());
-        }
-        if (!window.excluded()) {
-          continue;
-        }
-
-        final long activationCycle = window.activationCycle().longValueExact();
-        final long expiryCycle = window.expiryCycle().longValueExact();
         if (selectionCycle < activationCycle || selectionCycle >= expiryCycle) {
           continue;
         }
 
-        seenExcludedAuthors.add(evidence.author());
+        if (!seenExcludedAuthors.add(evidence.author())) {
+          continue;
+        }
+
         confirmed.add(new ConfirmedEquivocation(evidence, activationCycle));
       }
 
@@ -193,15 +284,49 @@ public class ContractConfirmedEquivocationProvider
     }
   }
 
+  private record OffenceKey(Address author, long blockHeight, int roundNumber) {}
+
   private Optional<VerifiedPrepareEquivocation> decodeAndVerify(
-      final OnChainEquivocationEvidence onChain, final Bytes32 evidenceId) {
+      final OnChainEquivocationEvidence onChain,
+      final Bytes32 evidenceId,
+      final BlockHeader parentHeader,
+      final long inclusionBlock) {
+    final long expectedHeight;
+    final int expectedRound;
+    try {
+      if (onChain.blockHeight() == null || onChain.roundNumber() == null) {
+        LOG.debug("Ignoring on-chain equivocation id={} with missing height/round", evidenceId);
+        return Optional.empty();
+      }
+      expectedHeight = onChain.blockHeight().longValueExact();
+      expectedRound = onChain.roundNumber().intValueExact();
+    } catch (final ArithmeticException e) {
+      LOG.debug("Ignoring on-chain equivocation id={} with out-of-range metadata", evidenceId);
+      return Optional.empty();
+    }
+
+    if (expectedHeight <= 0
+        || expectedHeight > inclusionBlock
+        || expectedHeight > parentHeader.getNumber()
+        || expectedRound < 0) {
+      LOG.debug(
+          "Ignoring on-chain equivocation id={} with invalid or future offence height={} round={} (inclusionBlock={}, parentBlock={})",
+          evidenceId,
+          expectedHeight,
+          expectedRound,
+          inclusionBlock,
+          parentHeader.getNumber());
+      return Optional.empty();
+    }
+
     final Prepare firstPrepare;
     final Prepare secondPrepare;
     try {
       firstPrepare = Prepare.decode(onChain.firstPrepare());
       secondPrepare = Prepare.decode(onChain.secondPrepare());
     } catch (final RuntimeException e) {
-      LOG.debug("Ignoring malformed on-chain PREPARE evidence id={}: {}", evidenceId, e.getMessage());
+      LOG.debug(
+          "Ignoring malformed on-chain PREPARE evidence id={}: {}", evidenceId, e.getMessage());
       return Optional.empty();
     }
 
@@ -213,16 +338,6 @@ public class ContractConfirmedEquivocationProvider
     }
 
     final VerifiedPrepareEquivocation verified = verifiedOpt.get();
-    final long expectedHeight;
-    final int expectedRound;
-    try {
-      expectedHeight = onChain.blockHeight().longValueExact();
-      expectedRound = onChain.roundNumber().intValueExact();
-    } catch (final ArithmeticException e) {
-      LOG.debug("Ignoring on-chain equivocation id={} with out-of-range metadata", evidenceId);
-      return Optional.empty();
-    }
-
     if (!verified.author().equals(onChain.validator())
         || verified.roundIdentifier().getSequenceNumber() != expectedHeight
         || verified.roundIdentifier().getRoundNumber() != expectedRound
@@ -230,6 +345,25 @@ public class ContractConfirmedEquivocationProvider
       LOG.debug(
           "Ignoring on-chain equivocation id={} due to metadata/ID mismatch with verified evidence",
           evidenceId);
+      return Optional.empty();
+    }
+
+    final Optional<Collection<Address>> historicalCommittee =
+        historicalCommitteeProvider.getHistoricalCommittee(parentHeader, expectedHeight);
+    if (historicalCommittee.isEmpty() || historicalCommittee.get().isEmpty()) {
+      LOG.warn(
+          "Historical QBFT committee unavailable for offenceHeight={} (evidence id={}); refusing to accept evidence without deterministic historical committee proof",
+          expectedHeight,
+          evidenceId);
+      return Optional.empty();
+    }
+
+    if (!historicalCommittee.get().contains(verified.author())) {
+      LOG.warn(
+          "Ignoring on-chain equivocation id={}: signer {} was not a member of historical QBFT committee at height={}",
+          evidenceId,
+          verified.author(),
+          expectedHeight);
       return Optional.empty();
     }
 
