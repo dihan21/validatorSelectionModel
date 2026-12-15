@@ -17,8 +17,11 @@ package org.hyperledger.besu.consensus.qbft.validator;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.consensus.common.bft.ConsensusRoundIdentifier;
@@ -28,8 +31,8 @@ import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenc
 import org.hyperledger.besu.consensus.qbft.core.statemachine.EquivocationEvidenceVerifier.VerifiedPrepareEquivocation;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCodec;
 import org.hyperledger.besu.consensus.qbft.validator.ConsensusConfirmedEquivocationProvider.ConfirmedEquivocation;
+import org.hyperledger.besu.consensus.qbft.validator.ContractConfirmedEquivocationProvider.HistoricalCommitteeProvider;
 import org.hyperledger.besu.consensus.qbft.validator.ValidatorContractController.OnChainEquivocationEvidence;
-import org.hyperledger.besu.consensus.qbft.validator.ValidatorContractController.OnChainExclusionWindow;
 import org.hyperledger.besu.consensus.qbft.validator.vrf.InMemoryVrfAnnouncementStore;
 import org.hyperledger.besu.consensus.qbft.validator.vrf.P256TaiVrfService;
 import org.hyperledger.besu.consensus.qbft.validator.vrf.VrfProof;
@@ -126,22 +129,14 @@ public class ContractConfirmedEquivocationProviderTest {
           .thenReturn(onChain);
     }
 
-    // Before activation cycle (cycle 10, activationCycle 11): contract says not excluded
-    when(controller.getExclusionWindow(parentBlock10, CONTRACT_ADDRESS, validator1, 10L))
-        .thenReturn(new OnChainExclusionWindow(false, BigInteger.ZERO, BigInteger.ZERO));
-    // Active cycles 11 and 12
-    when(controller.getExclusionWindow(parentBlock10, CONTRACT_ADDRESS, validator1, 11L))
-        .thenReturn(
-            new OnChainExclusionWindow(true, BigInteger.valueOf(11L), BigInteger.valueOf(13L)));
-    when(controller.getExclusionWindow(parentBlock11, CONTRACT_ADDRESS, validator1, 12L))
-        .thenReturn(
-            new OnChainExclusionWindow(true, BigInteger.valueOf(11L), BigInteger.valueOf(13L)));
-    // Expired at cycle 13
-    when(controller.getExclusionWindow(parentBlock12, CONTRACT_ADDRESS, validator1, 13L))
-        .thenReturn(new OnChainExclusionWindow(false, BigInteger.ZERO, BigInteger.ZERO));
-
+    final HistoricalCommitteeProvider committeeProvider =
+        (parentHeader, height) ->
+            height == 9L
+                ? Optional.of(List.of(validator1, validator2, validator3, validator4))
+                : Optional.empty();
     final ContractConfirmedEquivocationProvider provider =
-        new ContractConfirmedEquivocationProvider(controller, CONTRACT_ADDRESS);
+        new ContractConfirmedEquivocationProvider(
+            controller, CONTRACT_ADDRESS, h -> h != null && h.getNumber() > 0, committeeProvider);
 
     // Before activation cycle
     assertThat(provider.getConfirmedEquivocations(parentBlock10, 10L)).isEmpty();
@@ -150,6 +145,7 @@ public class ContractConfirmedEquivocationProviderTest {
     assertThat(provider.getConfirmedEquivocations(parentBlock11, 12L)).hasSize(1);
     // Cycle 13 expired
     assertThat(provider.getConfirmedEquivocations(parentBlock12, 13L)).isEmpty();
+    verify(controller, never()).getExclusionWindow(any(), any(), any(), anyLong());
 
     // WeightedValidatorSelector end-to-end across 2 active cycles and expiry
     final WeightedValidatorSelector selectorA = createSelector(provider);
@@ -252,8 +248,11 @@ public class ContractConfirmedEquivocationProviderTest {
                 validator2,
                 true));
 
+    final HistoricalCommitteeProvider committeeProvider =
+        (h, height) -> Optional.of(List.of(validator1, validator2, validator3, validator4));
     final ContractConfirmedEquivocationProvider provider =
-        new ContractConfirmedEquivocationProvider(controller, CONTRACT_ADDRESS);
+        new ContractConfirmedEquivocationProvider(
+            controller, CONTRACT_ADDRESS, h -> h != null && h.getNumber() > 0, committeeProvider);
     assertThat(provider.getConfirmedEquivocations(parentHeader, 11L)).isEmpty();
 
     // Also verify wrong evidenceId is rejected even if validator/height/round match
@@ -306,12 +305,11 @@ public class ContractConfirmedEquivocationProviderTest {
                 prepareB.encode(),
                 validator2,
                 true));
-    when(controller.getExclusionWindow(parentHeader, CONTRACT_ADDRESS, validator1, 11L))
-        .thenReturn(
-            new OnChainExclusionWindow(true, BigInteger.valueOf(11L), BigInteger.valueOf(13L)));
-
+    final HistoricalCommitteeProvider committeeProvider =
+        (h, height) -> Optional.of(List.of(validator1, validator2, validator3, validator4));
     final ContractConfirmedEquivocationProvider provider =
-        new ContractConfirmedEquivocationProvider(controller, CONTRACT_ADDRESS);
+        new ContractConfirmedEquivocationProvider(
+            controller, CONTRACT_ADDRESS, h -> h != null && h.getNumber() > 0, committeeProvider);
     final Collection<ConfirmedEquivocation> deduped =
         provider.getConfirmedEquivocations(parentHeader, 11L);
     assertThat(deduped).hasSize(1);
@@ -356,9 +354,11 @@ public class ContractConfirmedEquivocationProviderTest {
     final BlockHeader preDeployBlock1 = mockParentHeader(1L);
     final BlockHeader postDeployBlock10 = mockParentHeader(10L);
 
+    final HistoricalCommitteeProvider committeeProvider =
+        (h, height) -> Optional.of(List.of(validator1, validator2, validator3, validator4));
     final ContractConfirmedEquivocationProvider provider =
         new ContractConfirmedEquivocationProvider(
-            controller, CONTRACT_ADDRESS, header -> header.getNumber() >= 2L);
+            controller, CONTRACT_ADDRESS, header -> header.getNumber() >= 2L, committeeProvider);
 
     // Pre-deployment / genesis returns empty without querying contract
     assertThat(provider.getConfirmedEquivocations(genesisHeader, 1L)).isEmpty();
@@ -396,10 +396,6 @@ public class ContractConfirmedEquivocationProviderTest {
                 prepareB.encode(),
                 validator2,
                 true));
-    when(controller.getExclusionWindow(postDeployBlock10, CONTRACT_ADDRESS, validator1, 11L))
-        .thenReturn(
-            new OnChainExclusionWindow(true, BigInteger.valueOf(11L), BigInteger.valueOf(13L)));
-
     final Collection<ConfirmedEquivocation> confirmed =
         provider.getConfirmedEquivocations(postDeployBlock10, 11L);
     assertThat(confirmed).hasSize(1);
@@ -454,31 +450,309 @@ public class ContractConfirmedEquivocationProviderTest {
                         new Bool(true))));
     stubSimCall(simulator, parentHeader, getEvFn, encodedEvidence);
 
-    final Function getWinFn =
-        new Function(
-            ValidatorContractController.GET_EXCLUSION_WINDOW,
-            List.of(
-                new org.web3j.abi.datatypes.Address(validator1.toHexString()),
-                new Uint256(BigInteger.valueOf(11L))),
-            List.of());
-    final Bytes encodedWindow =
-        Bytes.fromHexString(
-            "0x"
-                + FunctionEncoder.encodeConstructor(
-                    List.of(
-                        new Bool(true),
-                        new Uint256(BigInteger.valueOf(11L)),
-                        new Uint256(BigInteger.valueOf(13L)))));
-    stubSimCall(simulator, parentHeader, getWinFn, encodedWindow);
-
+    final HistoricalCommitteeProvider committeeProvider =
+        (h, height) ->
+            height == 9L
+                ? Optional.of(List.of(validator1, validator2, validator3, validator4))
+                : Optional.empty();
     final ContractConfirmedEquivocationProvider provider =
-        new ContractConfirmedEquivocationProvider(controller, CONTRACT_ADDRESS);
+        new ContractConfirmedEquivocationProvider(
+            controller, CONTRACT_ADDRESS, h -> h != null && h.getNumber() > 0, committeeProvider);
     final Collection<ConfirmedEquivocation> confirmed =
         provider.getConfirmedEquivocations(parentHeader, 11L);
     assertThat(confirmed).hasSize(1);
     final ConfirmedEquivocation record = confirmed.iterator().next();
     assertThat(record.evidence().author()).isEqualTo(validator1);
     assertThat(record.activationCycle()).isEqualTo(11L);
+  }
+
+  @Test
+  public void fabricatedEvidenceAfterExpiryDoesNotReactivateOrExtendEarlierValidExclusion() {
+    final Prepare prepareA = factory1.createPrepare(roundId, digestA);
+    final Prepare prepareB = factory1.createPrepare(roundId, digestB);
+    final VerifiedPrepareEquivocation valid = verifier.verify(prepareA, prepareB).orElseThrow();
+    final Bytes32 validId = ReputationContractUpdateService.computeEvidenceId(valid);
+    final Bytes32 fabricatedId = Bytes32.leftPad(Bytes.of(0x55));
+
+    // Valid evidence included at block 10 -> active cycles 11 and 12, expired at cycle 13.
+    // Fabricated evidence submitted at block 14 -> claims activationCycle 15 (cycles 15 and 16).
+    final BlockHeader parentBlock14 = mockParentHeader(14L);
+    final ValidatorContractController controller = mock(ValidatorContractController.class);
+    when(controller.getEquivocationCount(parentBlock14, CONTRACT_ADDRESS))
+        .thenReturn(BigInteger.TWO);
+    when(controller.getEquivocationEvidenceIdAt(parentBlock14, CONTRACT_ADDRESS, BigInteger.ZERO))
+        .thenReturn(validId);
+    when(controller.getEquivocationEvidenceIdAt(parentBlock14, CONTRACT_ADDRESS, BigInteger.ONE))
+        .thenReturn(fabricatedId);
+
+    when(controller.getEquivocationEvidence(parentBlock14, CONTRACT_ADDRESS, validId))
+        .thenReturn(
+            new OnChainEquivocationEvidence(
+                validator1,
+                BigInteger.valueOf(9L),
+                BigInteger.ONE,
+                BigInteger.TEN,
+                BigInteger.valueOf(11L),
+                prepareA.encode(),
+                prepareB.encode(),
+                validator2,
+                true));
+    when(controller.getEquivocationEvidence(parentBlock14, CONTRACT_ADDRESS, fabricatedId))
+        .thenReturn(
+            new OnChainEquivocationEvidence(
+                validator1,
+                BigInteger.valueOf(13L),
+                BigInteger.ZERO,
+                BigInteger.valueOf(14L),
+                BigInteger.valueOf(15L),
+                Bytes.fromHexString("0xdeadbeef01"),
+                Bytes.fromHexString("0xdeadbeef02"),
+                validator3,
+                true));
+
+    final HistoricalCommitteeProvider committeeProvider =
+        (h, height) -> Optional.of(List.of(validator1, validator2, validator3, validator4));
+    final ContractConfirmedEquivocationProvider provider =
+        new ContractConfirmedEquivocationProvider(
+            controller, CONTRACT_ADDRESS, h -> h != null && h.getNumber() > 0, committeeProvider);
+
+    assertThat(provider.getConfirmedEquivocations(parentBlock14, 15L)).isEmpty();
+    final WeightedValidatorSelector selector = createSelector(provider);
+    final List<Address> candidates = List.of(validator1, validator2, validator3, validator4);
+    assertThat(selector.selectValidators(candidates, parentBlock14))
+        .containsExactlyInAnyOrderElementsOf(candidates);
+    verify(controller, never()).getExclusionWindow(any(), any(), any(), anyLong());
+  }
+
+  @Test
+  public void fabricatedEvidenceDuringActiveWindowDoesNotExtendExclusionBeyondTwoCycles() {
+    final Prepare prepareA = factory1.createPrepare(roundId, digestA);
+    final Prepare prepareB = factory1.createPrepare(roundId, digestB);
+    final VerifiedPrepareEquivocation valid = verifier.verify(prepareA, prepareB).orElseThrow();
+    final Bytes32 validId = ReputationContractUpdateService.computeEvidenceId(valid);
+    final Bytes32 fabricatedId = Bytes32.leftPad(Bytes.of(0x66));
+
+    // Valid evidence included at block 10 -> active cycles 11 and 12 only.
+    // Fabricated evidence included at block 11 -> attempts to extend to cycles 12 and 13.
+    final BlockHeader parentBlock11 = mockParentHeader(11L);
+    final BlockHeader parentBlock12 = mockParentHeader(12L);
+    final ValidatorContractController controller = mock(ValidatorContractController.class);
+
+    for (final BlockHeader header : List.of(parentBlock11, parentBlock12)) {
+      when(controller.getEquivocationCount(header, CONTRACT_ADDRESS)).thenReturn(BigInteger.TWO);
+      when(controller.getEquivocationEvidenceIdAt(header, CONTRACT_ADDRESS, BigInteger.ZERO))
+          .thenReturn(validId);
+      when(controller.getEquivocationEvidenceIdAt(header, CONTRACT_ADDRESS, BigInteger.ONE))
+          .thenReturn(fabricatedId);
+      when(controller.getEquivocationEvidence(header, CONTRACT_ADDRESS, validId))
+          .thenReturn(
+              new OnChainEquivocationEvidence(
+                  validator1,
+                  BigInteger.valueOf(9L),
+                  BigInteger.ONE,
+                  BigInteger.TEN,
+                  BigInteger.valueOf(11L),
+                  prepareA.encode(),
+                  prepareB.encode(),
+                  validator2,
+                  true));
+      when(controller.getEquivocationEvidence(header, CONTRACT_ADDRESS, fabricatedId))
+          .thenReturn(
+              new OnChainEquivocationEvidence(
+                  validator1,
+                  BigInteger.valueOf(10L),
+                  BigInteger.ZERO,
+                  BigInteger.valueOf(11L),
+                  BigInteger.valueOf(12L),
+                  Bytes.fromHexString("0xbad001"),
+                  Bytes.fromHexString("0xbad002"),
+                  validator3,
+                  true));
+    }
+
+    final HistoricalCommitteeProvider committeeProvider =
+        (h, height) -> Optional.of(List.of(validator1, validator2, validator3, validator4));
+    final ContractConfirmedEquivocationProvider provider =
+        new ContractConfirmedEquivocationProvider(
+            controller, CONTRACT_ADDRESS, h -> h != null && h.getNumber() > 0, committeeProvider);
+
+    // Cycle 12: still within valid record's [11, 13) window -> excluded.
+    assertThat(provider.getConfirmedEquivocations(parentBlock11, 12L)).hasSize(1);
+    // Cycle 13: valid record expired; fabricated record must NOT extend exclusion.
+    assertThat(provider.getConfirmedEquivocations(parentBlock12, 13L)).isEmpty();
+  }
+
+  @Test
+  public void rejectsValidSignaturesFromNonCommitteeValidatorFutureHeightAndUnavailableCommittee() {
+    final Prepare prepareA = factory1.createPrepare(roundId, digestA);
+    final Prepare prepareB = factory1.createPrepare(roundId, digestB);
+    final VerifiedPrepareEquivocation valid = verifier.verify(prepareA, prepareB).orElseThrow();
+    final Bytes32 validId = ReputationContractUpdateService.computeEvidenceId(valid);
+
+    final BlockHeader parentBlock10 = mockParentHeader(10L);
+    final ValidatorContractController controller = mock(ValidatorContractController.class);
+    when(controller.getEquivocationCount(parentBlock10, CONTRACT_ADDRESS))
+        .thenReturn(BigInteger.ONE);
+    when(controller.getEquivocationEvidenceIdAt(parentBlock10, CONTRACT_ADDRESS, BigInteger.ZERO))
+        .thenReturn(validId);
+    when(controller.getEquivocationEvidence(parentBlock10, CONTRACT_ADDRESS, validId))
+        .thenReturn(
+            new OnChainEquivocationEvidence(
+                validator1,
+                BigInteger.valueOf(9L),
+                BigInteger.ONE,
+                BigInteger.TEN,
+                BigInteger.valueOf(11L),
+                prepareA.encode(),
+                prepareB.encode(),
+                validator2,
+                true));
+
+    // 1. Non-committee validator at offence height 9 (committee only contains validator2..4)
+    final ContractConfirmedEquivocationProvider nonCommitteeProvider =
+        new ContractConfirmedEquivocationProvider(
+            controller,
+            CONTRACT_ADDRESS,
+            h -> h != null && h.getNumber() > 0,
+            (h, height) -> Optional.of(List.of(validator2, validator3, validator4)));
+    assertThat(nonCommitteeProvider.getConfirmedEquivocations(parentBlock10, 11L)).isEmpty();
+
+    // 2. Unavailable historical committee information -> refuses evidence safely
+    final ContractConfirmedEquivocationProvider unavailableCommitteeProvider =
+        new ContractConfirmedEquivocationProvider(
+            controller,
+            CONTRACT_ADDRESS,
+            h -> h != null && h.getNumber() > 0,
+            (h, height) -> Optional.empty());
+    assertThat(unavailableCommitteeProvider.getConfirmedEquivocations(parentBlock10, 11L))
+        .isEmpty();
+
+    // 3. Future-height PREPARE messages (height 15 > inclusionBlock 10 / parentBlock 10)
+    final ConsensusRoundIdentifier futureRound = new ConsensusRoundIdentifier(15L, 0);
+    final Prepare futureA = factory1.createPrepare(futureRound, digestA);
+    final Prepare futureB = factory1.createPrepare(futureRound, digestB);
+    final VerifiedPrepareEquivocation futureVerified =
+        verifier.verify(futureA, futureB).orElseThrow();
+    final Bytes32 futureId = ReputationContractUpdateService.computeEvidenceId(futureVerified);
+
+    when(controller.getEquivocationEvidenceIdAt(parentBlock10, CONTRACT_ADDRESS, BigInteger.ZERO))
+        .thenReturn(futureId);
+    when(controller.getEquivocationEvidence(parentBlock10, CONTRACT_ADDRESS, futureId))
+        .thenReturn(
+            new OnChainEquivocationEvidence(
+                validator1,
+                BigInteger.valueOf(15L),
+                BigInteger.ZERO,
+                BigInteger.TEN,
+                BigInteger.valueOf(11L),
+                futureA.encode(),
+                futureB.encode(),
+                validator2,
+                true));
+
+    final ContractConfirmedEquivocationProvider allMemberProvider =
+        new ContractConfirmedEquivocationProvider(
+            controller,
+            CONTRACT_ADDRESS,
+            h -> h != null && h.getNumber() > 0,
+            (h, height) -> Optional.of(List.of(validator1, validator2, validator3, validator4)));
+    assertThat(allMemberProvider.getConfirmedEquivocations(parentBlock10, 11L)).isEmpty();
+  }
+
+  @Test
+  public void multipleValidPairsForSameOffenceDoNotExtendOrReactivateAndFabricatedBeforeGenuineDoesNotBlock() {
+    final Hash digestC = Hash.fromHexStringLenient("0x03");
+    final Prepare prepareA = factory1.createPrepare(roundId, digestA);
+    final Prepare prepareB = factory1.createPrepare(roundId, digestB);
+    final Prepare prepareC = factory1.createPrepare(roundId, digestC);
+
+    final VerifiedPrepareEquivocation pairAB = verifier.verify(prepareA, prepareB).orElseThrow();
+    final VerifiedPrepareEquivocation pairAC = verifier.verify(prepareA, prepareC).orElseThrow();
+    final Bytes32 idAB = ReputationContractUpdateService.computeEvidenceId(pairAB);
+    final Bytes32 idAC = ReputationContractUpdateService.computeEvidenceId(pairAC);
+    final Bytes32 fakeId = Bytes32.leftPad(Bytes.of(0x77));
+    assertThat(idAB).isNotEqualTo(idAC);
+
+    // Order on-chain:
+    // 0: Fabricated evidence for (validator1, 9, 1) at block 9 -> MUST NOT reserve offence slot
+    // 1: Genuine pair (A, B) for (validator1, 9, 1) at block 10 -> active cycles 11 and 12 ONLY
+    // 2: Second genuine pair (A, C) for SAME offence (validator1, 9, 1) at block 11 -> MUST NOT extend to cycle 13
+    final BlockHeader parentBlock10 = mockParentHeader(10L);
+    final BlockHeader parentBlock11 = mockParentHeader(11L);
+    final BlockHeader parentBlock12 = mockParentHeader(12L);
+    final ValidatorContractController controller = mock(ValidatorContractController.class);
+
+    for (final BlockHeader header : List.of(parentBlock10, parentBlock11, parentBlock12)) {
+      final int count = header.getNumber() >= 11L ? 3 : 2;
+      when(controller.getEquivocationCount(header, CONTRACT_ADDRESS))
+          .thenReturn(BigInteger.valueOf(count));
+      when(controller.getEquivocationEvidenceIdAt(header, CONTRACT_ADDRESS, BigInteger.ZERO))
+          .thenReturn(fakeId);
+      when(controller.getEquivocationEvidenceIdAt(header, CONTRACT_ADDRESS, BigInteger.ONE))
+          .thenReturn(idAB);
+      when(controller.getEquivocationEvidence(header, CONTRACT_ADDRESS, fakeId))
+          .thenReturn(
+              new OnChainEquivocationEvidence(
+                  validator1,
+                  BigInteger.valueOf(9L),
+                  BigInteger.ONE,
+                  BigInteger.valueOf(9L),
+                  BigInteger.TEN,
+                  Bytes.fromHexString("0xdeadbeef01"),
+                  Bytes.fromHexString("0xcafebabe02"),
+                  validator1,
+                  true));
+      when(controller.getEquivocationEvidence(header, CONTRACT_ADDRESS, idAB))
+          .thenReturn(
+              new OnChainEquivocationEvidence(
+                  validator1,
+                  BigInteger.valueOf(9L),
+                  BigInteger.ONE,
+                  BigInteger.TEN,
+                  BigInteger.valueOf(11L),
+                  prepareA.encode(),
+                  prepareB.encode(),
+                  validator2,
+                  true));
+      if (count == 3) {
+        when(controller.getEquivocationEvidenceIdAt(
+                header, CONTRACT_ADDRESS, BigInteger.TWO))
+            .thenReturn(idAC);
+        when(controller.getEquivocationEvidence(header, CONTRACT_ADDRESS, idAC))
+            .thenReturn(
+                new OnChainEquivocationEvidence(
+                    validator1,
+                    BigInteger.valueOf(9L),
+                    BigInteger.ONE,
+                    BigInteger.valueOf(11L),
+                    BigInteger.valueOf(12L),
+                    prepareA.encode(),
+                    prepareC.encode(),
+                    validator3,
+                    true));
+      }
+    }
+
+    final HistoricalCommitteeProvider committeeProvider =
+        (h, height) -> Optional.of(List.of(validator1, validator2, validator3, validator4));
+    final ContractConfirmedEquivocationProvider provider =
+        new ContractConfirmedEquivocationProvider(
+            controller, CONTRACT_ADDRESS, h -> h != null && h.getNumber() > 0, committeeProvider);
+
+    // Cycle 11: Fabricated record 0 does NOT block genuine pairAB -> excluded with activationCycle 11
+    final Collection<ConfirmedEquivocation> cycle11 =
+        provider.getConfirmedEquivocations(parentBlock10, 11L);
+    assertThat(cycle11).hasSize(1);
+    assertThat(cycle11.iterator().next().activationCycle()).isEqualTo(11L);
+
+    // Cycle 12: Still active from pairAB (cycles 11 and 12)
+    final Collection<ConfirmedEquivocation> cycle12 =
+        provider.getConfirmedEquivocations(parentBlock11, 12L);
+    assertThat(cycle12).hasSize(1);
+    assertThat(cycle12.iterator().next().activationCycle()).isEqualTo(11L);
+
+    // Cycle 13: pairAB expired; second genuine pairAC for SAME offence MUST NOT extend exclusion
+    assertThat(provider.getConfirmedEquivocations(parentBlock12, 13L)).isEmpty();
   }
 
   private static String encodeSingleUint256(final long value) {
