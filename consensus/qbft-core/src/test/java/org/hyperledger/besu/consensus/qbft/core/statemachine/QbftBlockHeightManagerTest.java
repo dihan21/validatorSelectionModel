@@ -109,6 +109,7 @@ public class QbftBlockHeightManagerTest {
   @Mock private QbftBlockInterface blockInterface;
   @Mock private QbftValidatorProvider validatorProvider;
   @Mock private QbftBlockImporter blockImporter;
+  @Mock private OnlineValidatorTracker onlineValidatorTracker;
 
   @Captor private ArgumentCaptor<MessageData> sentMessageArgCaptor;
 
@@ -151,7 +152,7 @@ public class QbftBlockHeightManagerTest {
             invocation -> {
               final int round = invocation.getArgument(1);
               final ConsensusRoundIdentifier roundId = new ConsensusRoundIdentifier(1, round);
-              final RoundState createdRoundState = new RoundState(roundId, 3, messageValidator);
+              final RoundState createdRoundState = new RoundState(roundId, 3, messageValidator, onlineValidatorTracker);
               return new QbftRound(
                   createdRoundState,
                   blockCreator,
@@ -195,7 +196,8 @@ public class QbftBlockHeightManagerTest {
         clock,
         messageValidatorFactory,
         messageFactory,
-        validatorProvider);
+        validatorProvider,
+        onlineValidatorTracker);
 
     verify(blockTimer, times(1)).startTimer(any(), any());
     verify(finalState, never()).isLocalNodeProposerForRound(any());
@@ -211,7 +213,8 @@ public class QbftBlockHeightManagerTest {
         clock,
         messageValidatorFactory,
         messageFactory,
-        validatorProvider);
+        validatorProvider,
+        onlineValidatorTracker);
 
     verify(roundTimer, never()).startTimer(any());
     verify(finalState, never()).isLocalNodeProposerForRound(any());
@@ -233,7 +236,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
 
     manager.handleBlockTimerExpiry(roundIdentifier);
     verify(messageTransmitter, atLeastOnce())
@@ -258,7 +262,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
 
     manager.handleBlockTimerExpiry(roundIdentifier);
     verify(messageTransmitter, never())
@@ -279,7 +284,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
 
     when(blockInterface.replaceRoundForCommitBlock(eq(createdBlock), eq(2)))
         .thenReturn(createdBlock);
@@ -320,7 +326,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
     manager.handleBlockTimerExpiry(roundIdentifier);
     verify(roundFactory).createNewRound(any(), eq(0));
 
@@ -342,7 +349,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
     manager.handleBlockTimerExpiry(roundIdentifier);
     verify(roundFactory).createNewRound(any(), eq(0));
 
@@ -373,7 +381,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
     reset(messageTransmitter);
 
     manager.handleRoundChangePayload(roundChange);
@@ -406,7 +415,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
 
     final Prepare prepare =
         validatorMessageFactory
@@ -454,7 +464,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
 
     final Prepare prepare =
         validatorMessageFactory
@@ -496,7 +507,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
 
     manager.handleBlockTimerExpiry(roundIdentifier); // Trigger a Proposal creation.
 
@@ -554,7 +566,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
 
     // Force a new round to be started at new round number.
     final Proposal futureRoundProposal =
@@ -579,7 +592,8 @@ public class QbftBlockHeightManagerTest {
             clock,
             messageValidatorFactory,
             messageFactory,
-            validatorProvider);
+            validatorProvider,
+            onlineValidatorTracker);
 
     manager.handleBlockTimerExpiry(roundIdentifier);
 

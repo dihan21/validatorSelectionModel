@@ -19,8 +19,10 @@ import org.hyperledger.besu.consensus.common.bft.payload.Payload;
 import org.hyperledger.besu.consensus.common.bft.payload.SignedData;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Commit;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Prepare;
+import org.hyperledger.besu.consensus.qbft.core.messagewrappers.PrepareEquivocationEvidenceMessage;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Proposal;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.RoundChange;
+import org.hyperledger.besu.consensus.qbft.core.messagewrappers.VrfAnnouncementMessage;
 import org.hyperledger.besu.consensus.qbft.core.statemachine.PreparedCertificate;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlock;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCodec;
@@ -33,6 +35,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 
 /** The Message factory. */
@@ -158,6 +161,44 @@ public class MessageFactory {
           blockEncoder,
           Collections.emptyList());
     }
+  }
+
+  /**
+   * Creates a signed VRF announcement.
+   *
+   * @param roundIdentifier target block height and selection round
+   * @param publicKey validator VRF public key
+   * @param output VRF output
+   * @param proof VRF proof
+   * @return signed announcement
+   */
+  public VrfAnnouncementMessage createVrfAnnouncement(
+      final ConsensusRoundIdentifier roundIdentifier,
+      final Bytes publicKey,
+      final Bytes output,
+      final Bytes proof) {
+
+    final VrfAnnouncementPayload payload =
+        new VrfAnnouncementPayload(roundIdentifier, publicKey, output, proof);
+
+    return new VrfAnnouncementMessage(createSignedMessage(payload));
+  }
+
+  /**
+   * Creates a signed PREPARE equivocation evidence message carrying both original signed Prepares.
+   *
+   * @param roundIdentifier target block height and round
+   * @param firstPrepare first original signed Prepare
+   * @param secondPrepare second conflicting signed Prepare
+   * @return signed equivocation evidence message
+   */
+  public PrepareEquivocationEvidenceMessage createPrepareEquivocationEvidence(
+      final ConsensusRoundIdentifier roundIdentifier,
+      final Prepare firstPrepare,
+      final Prepare secondPrepare) {
+    final PrepareEquivocationEvidencePayload payload =
+        new PrepareEquivocationEvidencePayload(roundIdentifier, firstPrepare, secondPrepare);
+    return new PrepareEquivocationEvidenceMessage(createSignedMessage(payload));
   }
 
   private <M extends Payload> SignedData<M> createSignedMessage(final M payload) {

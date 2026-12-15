@@ -24,6 +24,7 @@ import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Proposal;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.RoundChange;
 import org.hyperledger.besu.consensus.qbft.core.network.QbftMessageTransmitter;
 import org.hyperledger.besu.consensus.qbft.core.payload.MessageFactory;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.PrepareEquivocationDetector.PrepareConflict;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlock;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockCreator;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlockHeader;
@@ -95,7 +96,8 @@ public class QbftBlockHeightManager implements BaseQbftBlockHeightManager {
       final Clock clock,
       final MessageValidatorFactory messageValidatorFactory,
       final MessageFactory messageFactory,
-      final QbftValidatorProvider validatorProvider) {
+      final QbftValidatorProvider validatorProvider,
+      final OnlineValidatorTracker onlineValidatorTracker) {
     this.parentHeader = parentHeader;
     this.roundFactory = qbftRoundFactory;
     this.validatorProvider = validatorProvider;
@@ -110,12 +112,19 @@ public class QbftBlockHeightManager implements BaseQbftBlockHeightManager {
         messageValidatorFactory.createFutureRoundProposalMessageValidator(
             getChainHeight(), parentHeader);
 
+    final Consumer<PrepareConflict> prepareConflictHandler =
+        Optional.ofNullable(qbftRoundFactory)
+            .map(QbftRoundFactory::getPrepareConflictHandler)
+            .orElse(conflict -> {});
+
     roundStateCreator =
         (roundIdentifier) ->
             new RoundState(
                 roundIdentifier,
                 finalState.getQuorum(),
-                messageValidatorFactory.createMessageValidator(roundIdentifier, parentHeader));
+                messageValidatorFactory.createMessageValidator(roundIdentifier, parentHeader),
+                onlineValidatorTracker,
+                prepareConflictHandler);
 
     final long nextBlockHeight = parentHeader.getNumber() + 1;
     final ConsensusRoundIdentifier roundIdentifier =
@@ -156,7 +165,8 @@ public class QbftBlockHeightManager implements BaseQbftBlockHeightManager {
         clock,
         messageValidatorFactory,
         messageFactory,
-        validatorProvider);
+        validatorProvider,
+        new OnlineValidatorTracker());
     this.isEarlyRoundChangeEnabled = isEarlyRoundChangeEnabled;
   }
 

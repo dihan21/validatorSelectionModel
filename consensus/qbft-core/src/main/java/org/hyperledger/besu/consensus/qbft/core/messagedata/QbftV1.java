@@ -28,6 +28,12 @@ public interface QbftV1 {
   /** The constant ROUND_CHANGE. */
   int ROUND_CHANGE = 0x15;
 
+  /** The constant VRF_ANNOUNCEMENT. */
+  int VRF_ANNOUNCEMENT = 0x16;
+
+  /** The constant PREPARE_EQUIVOCATION_EVIDENCE. */
+  int PREPARE_EQUIVOCATION_EVIDENCE = 0x17;
+
   /** The constant MESSAGE_SPACE. */
-  int MESSAGE_SPACE = 0x16;
+  int MESSAGE_SPACE = 0x18;
 }

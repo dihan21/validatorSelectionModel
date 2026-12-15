@@ -18,16 +18,23 @@ import org.hyperledger.besu.consensus.common.bft.ConsensusRoundIdentifier;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Commit;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Prepare;
 import org.hyperledger.besu.consensus.qbft.core.messagewrappers.Proposal;
+import org.hyperledger.besu.consensus.qbft.core.statemachine.PrepareEquivocationDetector.PrepareConflict;
 import org.hyperledger.besu.consensus.qbft.core.types.QbftBlock;
 import org.hyperledger.besu.consensus.qbft.core.validation.MessageValidator;
 import org.hyperledger.besu.crypto.SECPSignature;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -50,6 +57,11 @@ public class RoundState {
   // to send out in a PrepareCertificate.
   private final Map<Address, Prepare> prepareMessages = new LinkedHashMap<>();
   private final Map<Address, Commit> commitMessages = new LinkedHashMap<>();
+  private final Set<Address> onlineValidators = new LinkedHashSet<>();
+  private final OnlineValidatorTracker onlineValidatorTracker;
+  private final PrepareEquivocationDetector prepareEquivocationDetector;
+  private final Consumer<PrepareConflict> prepareConflictHandler;
+  private final List<PrepareConflict> prepareConflicts = new ArrayList<>();
 
   private boolean prepared = false;
   private boolean committed = false;
@@ -60,14 +72,38 @@ public class RoundState {
    * @param roundIdentifier the round identifier
    * @param quorum the quorum
    * @param validator the validator
+   * @param onlineValidatorTracker the online validator tracker
    */
   public RoundState(
       final ConsensusRoundIdentifier roundIdentifier,
       final int quorum,
-      final MessageValidator validator) {
+      final MessageValidator validator,
+      final OnlineValidatorTracker onlineValidatorTracker) {
+    this(roundIdentifier, quorum, validator, onlineValidatorTracker, conflict -> {});
+  }
+
+  /**
+   * Instantiates a new Round state with an equivocation conflict handler.
+   *
+   * @param roundIdentifier the round identifier
+   * @param quorum the quorum
+   * @param validator the validator
+   * @param onlineValidatorTracker the online validator tracker
+   * @param prepareConflictHandler callback invoked when a conflicting Prepare is detected
+   */
+  public RoundState(
+      final ConsensusRoundIdentifier roundIdentifier,
+      final int quorum,
+      final MessageValidator validator,
+      final OnlineValidatorTracker onlineValidatorTracker,
+      final Consumer<PrepareConflict> prepareConflictHandler) {
     this.roundIdentifier = roundIdentifier;
     this.quorum = quorum;
     this.validator = validator;
+    this.onlineValidatorTracker = onlineValidatorTracker;
+    this.prepareEquivocationDetector = new PrepareEquivocationDetector(roundIdentifier);
+    this.prepareConflictHandler =
+        Objects.requireNonNull(prepareConflictHandler, "prepareConflictHandler must not be null");
   }
 
   /**
@@ -115,8 +151,23 @@ public class RoundState {
    * @param msg the msg
    */
   public void addPrepareMessage(final Prepare msg) {
+    prepareEquivocationDetector
+        .observe(msg)
+        .ifPresent(
+            conflict -> {
+              prepareConflicts.add(conflict);
+              LOG.warn(
+                  "Conflicting Prepare detected for round={} author={} firstDigest={} conflictingDigest={}",
+                  conflict.roundIdentifier(),
+                  conflict.author(),
+                  conflict.firstPrepare().getDigest(),
+                  conflict.conflictingPrepare().getDigest());
+              prepareConflictHandler.accept(conflict);
+            });
     if (proposalMessage.isEmpty() || validator.validatePrepare(msg)) {
       prepareMessages.putIfAbsent(msg.getAuthor(), msg);
+      onlineValidatorTracker.recordOnline(
+          msg.getRoundIdentifier().getSequenceNumber(), msg.getAuthor());
       LOG.trace("Round state added prepare message prepare={}", msg);
     }
     updateState();
@@ -130,6 +181,8 @@ public class RoundState {
   public void addCommitMessage(final Commit msg) {
     if (proposalMessage.isEmpty() || validator.validateCommit(msg)) {
       commitMessages.putIfAbsent(msg.getAuthor(), msg);
+      onlineValidatorTracker.recordOnline(
+          msg.getRoundIdentifier().getSequenceNumber(), msg.getAuthor());
       LOG.trace("Round state added commit message commit={}", msg);
     }
 
@@ -194,6 +247,19 @@ public class RoundState {
     return commitMessages.values().stream()
         .map(cp -> cp.getSignedPayload().getPayload().getCommitSeal())
         .collect(Collectors.toList());
+  }
+
+  public Collection<Address> getOnlineValidators() {
+    return List.copyOf(onlineValidators);
+  }
+
+  /**
+   * Gets conflicting Prepare observations recorded for this round.
+   *
+   * @return immutable list of detected Prepare conflicts
+   */
+  public List<PrepareConflict> getPrepareConflicts() {
+    return List.copyOf(prepareConflicts);
   }
 
   /**
